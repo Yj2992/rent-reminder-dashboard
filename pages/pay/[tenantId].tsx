@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import axios from "axios"
+import Link from "next/link"
 import { useRouter } from "next/router"
 import { TenantPortalInvoice, TenantPortalPaymentOrder } from "../../lib/contracts"
 import {
@@ -136,6 +137,10 @@ export default function PayPage() {
 
   useEffect(() => {
     if (!token) return
+    if (/^upi_[0-9a-f-]{36}$/i.test(token)) {
+      void router.replace({ pathname: "/utility-pay", query: { token } })
+      return
+    }
     setLoading(true)
     setError("")
     axios
@@ -322,10 +327,6 @@ export default function PayPage() {
   const isUtilityBill = Boolean(
     invoice?.invoiceNumber?.startsWith("EBILL-") ||
     invoice?.invoiceNumber?.startsWith("UTIL-") ||
-    invoice?.companyName?.toLowerCase().includes("electricity") ||
-    invoice?.companyName?.toLowerCase().includes("water") ||
-    invoice?.companyName?.toLowerCase().includes("gas") ||
-    invoice?.companyName?.toLowerCase().includes("utility") ||
     token.startsWith("util_")
   )
 
@@ -496,7 +497,7 @@ export default function PayPage() {
               </a>
             )}
 
-            <button
+            {!isUtilityBill && <button
               onClick={startPayment}
               disabled={Boolean(paid) || paying}
               className={`w-full rounded-2xl px-4 py-3.5 text-sm font-bold text-white shadow-xs transition ${
@@ -505,15 +506,16 @@ export default function PayPage() {
                   : "bg-gradient-to-r from-[#1f6ad8] to-[#1e40af] hover:from-[#1756b5] hover:to-[#1e3a8a] hover:shadow-md active:scale-[0.99]"
               }`}
             >
-              {paid ? (isUtilityBill ? "✓ Payment collected" : "✓ Payment Settled") : paying ? "Opening checkout…" : "Pay with UPI / Cards"}
-            </button>
+              {paid ? "✓ Payment Settled" : paying ? "Opening checkout…" : "Pay with UPI / Cards"}
+            </button>}
+            {isUtilityBill && !paid && <Link href="/tenant?tab=utilities" className="block text-center font-semibold text-blue-700 underline">Open Utilities for a current UPI payment link</Link>}
 
             {!paid && paying && (
               <p className="text-center text-xs text-[#60708d]">Keep this window open until payment is confirmed.</p>
             )}
           </div>
 
-          {!paid && !manualReviewPending && (
+          {!isUtilityBill && !paid && !manualReviewPending && (
             <>
               <div className="mt-5 grid grid-cols-4 gap-1.5 text-center text-[10px] font-bold text-[#60708d]">
                 <span className="rounded-xl bg-[#f0f4f9] py-1.5">GPay</span>
@@ -522,21 +524,7 @@ export default function PayPage() {
                 <span className="rounded-xl bg-[#f0f4f9] py-1.5">Cards</span>
               </div>
 
-              {invoice.invoiceNumber?.startsWith("EBILL") ||
-              invoice.companyName?.toLowerCase().includes("board") ||
-              invoice.companyName?.toLowerCase().includes("discom") ||
-              invoice.companyName?.toLowerCase().includes("electricity") ||
-              invoice.companyName?.toLowerCase().includes("gas") ? (
-                <div className="mt-6 rounded-2xl border border-[#bfdbfe] bg-[#eff6ff] p-4 text-center">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1f6ad8]">
-                    ⚡ Bharat Connect (BBPS) Direct Clearing
-                  </span>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[#51637d]">
-                    Pay online via UPI, Cards, or Netbanking. Rentomatic collects your payment, then approves payment to your utility provider. You can track provider confirmation in Utilities.
-                  </p>
-                </div>
-              ) : (
-                <div className="mt-6 rounded-2xl border border-[#d8e1ee] bg-[#f8fafd] p-4">
+              <div className="mt-6 rounded-2xl border border-[#d8e1ee] bg-[#f8fafd] p-4">
                   <p className="text-sm font-bold text-[#182133]">Pay by direct bank transfer / UPI ID</p>
                   <p className="mt-1 text-xs text-[#60708d]">
                     After payment, upload your transfer screenshot so your landlord can review and verify.
@@ -608,7 +596,6 @@ export default function PayPage() {
                     <p className="mt-3 text-xs text-[#15803d] font-bold">{manualMessage}</p>
                   )}
                 </div>
-              )}
             </>
           )}
 

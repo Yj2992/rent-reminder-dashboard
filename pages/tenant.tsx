@@ -1052,8 +1052,7 @@ export default function TenantHome() {
                 if (!access) throw new Error("Please sign in again.")
                 try {
                   const res = await axios.post(`${api}/tenant/utility-bills/${encodeURIComponent(bill.id)}/payment-order`, {}, { headers: { Authorization: `Bearer ${access}` } })
-                  if (res.data?.paymentToken) await router.push("/pay/" + encodeURIComponent(res.data.paymentToken))
-                  else if (res.data?.paymentUrl) {
+                  if (res.data?.paymentUrl) {
                     const url = new URL(res.data.paymentUrl, window.location.origin)
                     if (url.protocol !== "https:" && url.origin !== window.location.origin) throw new Error("Invalid checkout link.")
                     window.location.assign(url.toString())
