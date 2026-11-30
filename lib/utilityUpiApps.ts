@@ -1,10 +1,27 @@
 type UpiPlatform = "android" | "ios" | "desktop"
 
-const apps = [
+type UpiApp = {
+  name: string
+  androidPackage: string
+  iosPrefix?: string
+}
+
+const apps: UpiApp[] = [
   { name: "Google Pay", androidPackage: "com.google.android.apps.nbu.paisa.user", iosPrefix: "gpay://upi/pay" },
   { name: "PhonePe", androidPackage: "com.phonepe.app", iosPrefix: "phonepe://pay" },
   { name: "Paytm", androidPackage: "net.one97.paytm", iosPrefix: "paytmmp://pay" },
-] as const
+  { name: "BHIM", androidPackage: "in.org.npci.upiapp", iosPrefix: "bhim://upi/pay" },
+  { name: "CRED", androidPackage: "com.dreamplug.androidapp", iosPrefix: "credpay://upi/pay" },
+  { name: "Amazon Pay", androidPackage: "in.amazon.mShop.android.shopping", iosPrefix: "amazonpay://upi/pay" },
+  { name: "Navi", androidPackage: "com.naviapp", iosPrefix: "navi://pay" },
+  { name: "super.money", androidPackage: "money.super.payments" },
+  { name: "MobiKwik", androidPackage: "com.mobikwik_new" },
+  { name: "PayZapp", androidPackage: "com.hdfcbank.payzapp" },
+  { name: "ICICI iMobile", androidPackage: "com.csam.icici.bank.imobile" },
+  { name: "BHIM SBI Pay", androidPackage: "com.sbi.upi" },
+  { name: "Freecharge", androidPackage: "com.freecharge.android" },
+  { name: "WhatsApp Pay", androidPackage: "com.whatsapp" },
+]
 
 export function upiPlatform(userAgent: string, platform: string, touchPoints: number): UpiPlatform {
   if (/Android/i.test(userAgent)) return "android"
@@ -14,19 +31,27 @@ export function upiPlatform(userAgent: string, platform: string, touchPoints: nu
 
 export function utilityUpiAppLinks(uri: string, platform: UpiPlatform, pageUrl: string) {
   const prefix = "upi://pay?"
-  if (platform === "desktop" || !uri.startsWith(prefix)) return []
+  if (platform === "desktop" || !uri.startsWith(prefix)) return { apps: [], otherAppHref: null }
   const query = uri.slice(prefix.length)
-  if (!query || /[#\s]/.test(query)) return []
+  if (!query || /[#\s]/.test(query)) return { apps: [], otherAppHref: null }
 
   if (platform === "ios") {
-    return apps.map(app => ({ name: app.name, href: app.iosPrefix + "?" + query }))
+    return {
+      apps: apps.flatMap(app => app.iosPrefix ? [{ name: app.name, href: app.iosPrefix + "?" + query }] : []),
+      otherAppHref: null,
+    }
   }
 
   const fallback = new URL(pageUrl)
   fallback.hash = "scan-upi-qr"
   const encodedFallback = encodeURIComponent(fallback.toString())
-  return apps.map(app => ({
-    name: app.name,
-    href: `intent://pay?${query}#Intent;scheme=upi;package=${app.androidPackage};S.browser_fallback_url=${encodedFallback};end`,
-  }))
+  function androidIntent(packageName?: string) {
+    const target = packageName ? `package=${packageName};` : ""
+    return `intent://pay?${query}#Intent;scheme=upi;${target}S.browser_fallback_url=${encodedFallback};end`
+  }
+
+  return {
+    apps: apps.map(app => ({ name: app.name, href: androidIntent(app.androidPackage) })),
+    otherAppHref: androidIntent(),
+  }
 }

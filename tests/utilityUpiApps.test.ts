@@ -14,26 +14,39 @@ describe("utility UPI app links", () => {
   })
 
   it("uses explicit iOS schemes while preserving the payment parameters", () => {
-    expect(utilityUpiAppLinks(uri, "ios", checkout)).toEqual([
+    const options = utilityUpiAppLinks(uri, "ios", checkout)
+    expect(options.otherAppHref).toBeNull()
+    expect(options.apps).toEqual([
       { name: "Google Pay", href: "gpay://upi/pay?" + query },
       { name: "PhonePe", href: "phonepe://pay?" + query },
       { name: "Paytm", href: "paytmmp://pay?" + query },
+      { name: "BHIM", href: "bhim://upi/pay?" + query },
+      { name: "CRED", href: "credpay://upi/pay?" + query },
+      { name: "Amazon Pay", href: "amazonpay://upi/pay?" + query },
+      { name: "Navi", href: "navi://pay?" + query },
     ])
   })
 
   it("targets the selected Android package and falls back to the checkout QR", () => {
-    const packages = ["com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm"]
-    const links = utilityUpiAppLinks(uri, "android", checkout)
-    expect(links.map(link => link.href)).toEqual(packages.map(packageName =>
-      "intent://pay?" + query + "#Intent;scheme=upi;package=" + packageName +
-      ";S.browser_fallback_url=" + encodeURIComponent(checkout + "#scan-upi-qr") + ";end"
+    const packages = [
+      "com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm",
+      "in.org.npci.upiapp", "com.dreamplug.androidapp", "in.amazon.mShop.android.shopping", "com.naviapp",
+      "money.super.payments", "com.mobikwik_new", "com.hdfcbank.payzapp", "com.csam.icici.bank.imobile",
+      "com.sbi.upi", "com.freecharge.android", "com.whatsapp",
+    ]
+    const options = utilityUpiAppLinks(uri, "android", checkout)
+    const fallback = ";S.browser_fallback_url=" + encodeURIComponent(checkout + "#scan-upi-qr") + ";end"
+    const intent = "intent://pay?" + query + "#Intent;scheme=upi"
+    expect(options.apps.map(link => link.href)).toEqual(packages.map(packageName =>
+      intent + ";package=" + packageName + fallback
     ))
+    expect(options.otherAppHref).toBe(intent + fallback)
   })
 
   it("leaves desktop on the QR and rejects non-payment URLs or extra intent fragments", () => {
-    expect(utilityUpiAppLinks(uri, "desktop", checkout)).toEqual([])
+    expect(utilityUpiAppLinks(uri, "desktop", checkout)).toEqual({ apps: [], otherAppHref: null })
     for (const input of ["https://example.com/pay", "upi://pay?", uri + "#Intent;package=elsewhere;end"]) {
-      expect(utilityUpiAppLinks(input, "android", checkout)).toEqual([])
+      expect(utilityUpiAppLinks(input, "android", checkout)).toEqual({ apps: [], otherAppHref: null })
     }
   })
 })

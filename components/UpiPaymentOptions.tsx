@@ -12,7 +12,8 @@ export function UpiPaymentOptions({ uri, qr, upiId }: { uri: string; qr: string;
       pageUrl: window.location.href,
     })
   }, [])
-  const links = device ? utilityUpiAppLinks(uri, device.platform, device.pageUrl) : []
+  const options = device ? utilityUpiAppLinks(uri, device.platform, device.pageUrl) : null
+  const links = options?.apps || []
   const copyStatus = copyResult?.id === upiId ? copyResult.copied : null
 
   async function copyUpiId() {
@@ -34,13 +35,17 @@ export function UpiPaymentOptions({ uri, qr, upiId }: { uri: string; qr: string;
         Choose UPI app
       </button>
       <div id="upi-app-options" hidden={!choosing} className="space-y-2">
-        <ul className={styles.appList}>
+        <ul aria-label="UPI app shortcuts" className={styles.appList}>
           {links.map(app => <li key={app.name}>
             <a href={app.href} className={styles.appLink}>{app.name}</a>
           </li>)}
         </ul>
-        {device?.platform === "android" && <a href={uri} className={styles.textAction}>Use your phone’s default UPI app</a>}
-        <p className={styles.appHelp}>If the app doesn’t open, try Chrome or Safari, or scan the QR code.</p>
+        {options?.otherAppHref && (
+          <a href={options.otherAppHref} className={styles.secondaryButton}>Pay with another UPI app</a>
+        )}
+        <p className={styles.appHelp}>
+          Choose an app you’ve installed. If it doesn’t open, use the QR code in your preferred UPI app.
+        </p>
       </div>
     </div>}
     <div id="scan-upi-qr" className={styles.qrCard}>

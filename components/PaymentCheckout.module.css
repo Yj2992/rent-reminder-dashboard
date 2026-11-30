@@ -360,6 +360,7 @@
 .appLink {
   display: grid;
   min-height: 44px;
+  height: 100%;
   place-items: center;
   padding: 5px;
   border: 1px solid #cfdaea;
