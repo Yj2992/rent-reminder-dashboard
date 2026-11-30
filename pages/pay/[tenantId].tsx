@@ -7,8 +7,11 @@ import {
   PaymentCheckoutLoading,
   PaymentCheckoutStatus,
   checkoutButtonClass,
+  checkoutHeadingClass,
+  checkoutDisclosureClass,
   checkoutFieldClass,
   checkoutProofToggleClass,
+  checkoutTextActionClass,
   formatCheckoutDate,
   formatCheckoutRupees,
   type CheckoutPaymentProof,
@@ -228,7 +231,10 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
       ["Rent balance", qr && qr.amountPaise < invoice.amount ? formatCheckoutRupees(invoice.amount / 100) : null],
       ["Payment reference", qr?.reference],
     ] : undefined}
-    steps={["UPI transfer", "Proof review", "Funds received", "Rent paid"]}
+    steps={[
+      showBankFallback || ["NEFT_RTGS", "BANK_TRANSFER"].includes(invoice?.manualPaymentMethod || "") ? "Bank transfer" : "UPI transfer",
+      "Proof review", "Funds received", "Rent paid",
+    ]}
     step={step}
     needsAttention={declined || state === "UNAVAILABLE"}
     loadError={loadError}
@@ -253,40 +259,42 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
       tone="amber"
     >
       <button type="button" aria-expanded={showProof} onClick={() => setShowProof(open => !open)} className={checkoutProofToggleClass}>{showProof ? "Hide proof form" : "Submit corrected proof"}</button>
-      <button type="button" className={checkoutProofToggleClass} onClick={() => setShowDeclinedOptions(true)}>Show payment options</button>
+      <button type="button" className={checkoutTextActionClass} onClick={() => setShowDeclinedOptions(true)}>Show payment options</button>
     </PaymentCheckoutStatus>}
     {state === "UTILITY" && <PaymentCheckoutStatus title="Utility bill" text="Open Utilities for the current payment link and biller status.">
       <a className={checkoutButtonClass} href="/tenant?tab=utilities">Open tenant Utilities</a>
-      {invoice?.publicUrl && <a className={checkoutProofToggleClass} href={invoice.publicUrl} target="_blank" rel="noreferrer">Open utility document</a>}
+      {invoice?.publicUrl && <a className={checkoutTextActionClass} href={invoice.publicUrl} target="_blank" rel="noreferrer">Open utility document</a>}
     </PaymentCheckoutStatus>}
     {state === "UNAVAILABLE" && <PaymentCheckoutStatus title="This invoice is unavailable for payment" text="Ask your landlord for a current rent payment link." tone="amber" />}
 
     {canPay && <div className="space-y-5">
       {visibleQr && <UpiPaymentOptions key={token} {...visibleQr} />}
       {!visibleQr && <div className="space-y-2">
-        <h1 className="text-2xl font-bold tracking-tight">{loadError ? "Submit an existing payment" : showBankFallback ? "Pay by bank transfer" : "Pay your rent"}</h1>
+        <h1 className={checkoutHeadingClass}>{loadError ? "Submit an existing payment" : showBankFallback ? "Pay by bank transfer" : "Pay your rent"}</h1>
         {refreshing && !loadError && <p role="status" className="text-sm text-slate-600">Preparing your UPI QR…</p>}
         {qr && !qr.uri && <p className="rounded-xl bg-amber-50 p-4 text-sm leading-relaxed text-amber-950">
           {bankAvailable ? "Use the bank details below to transfer your rent." : "Ask your landlord for payment details before transferring."}
         </p>}
       </div>}
-      {bankAvailable && qr && !loadError && <details open={showBankFallback || undefined} className="rounded-xl bg-slate-50 px-3.5 py-3 text-sm">
-        <summary className="cursor-pointer font-semibold text-blue-900">Bank transfer details</summary>
-        <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
-          <dt>Bank</dt><dd className="break-words font-semibold">{invoice?.bankName || "—"}</dd>
-          <dt>Account</dt><dd className="break-all font-semibold">{invoice?.accountNumber}</dd>
-          <dt>IFSC</dt><dd className="break-all font-semibold">{invoice?.ifsc}</dd>
-        </dl>
-      </details>}
-      <details className="rounded-xl bg-slate-50 px-3.5 py-3 text-sm">
-        <summary className="cursor-pointer font-semibold text-blue-900">Pay a different amount?</summary>
-        <form className="mt-3 space-y-3" onSubmit={changeAmount}>
-          <label className="block">Amount to pay in rupees
-            <input className={checkoutFieldClass} value={amountDraft} onChange={event => setAmountDraft(event.target.value)} inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,2})?" maxLength={15} placeholder="Leave blank for the full balance" />
-          </label>
-          <button type="submit" className={checkoutButtonClass} disabled={refreshing}>Update amount</button>
-        </form>
-      </details>
+      <div className="space-y-2">
+        {bankAvailable && qr && !loadError && <details open={showBankFallback || undefined} className={checkoutDisclosureClass}>
+          <summary className="cursor-pointer font-semibold text-blue-900">Bank transfer details</summary>
+          <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+            <dt>Bank</dt><dd className="break-words font-semibold">{invoice?.bankName || "—"}</dd>
+            <dt>Account</dt><dd className="break-all font-semibold">{invoice?.accountNumber}</dd>
+            <dt>IFSC</dt><dd className="break-all font-semibold">{invoice?.ifsc}</dd>
+          </dl>
+        </details>}
+        <details className={checkoutDisclosureClass}>
+          <summary className="cursor-pointer font-semibold text-blue-900">Pay a different amount?</summary>
+          <form className="mt-3 space-y-3" onSubmit={changeAmount}>
+            <label className="block">Amount to pay in rupees
+              <input className={checkoutFieldClass} value={amountDraft} onChange={event => setAmountDraft(event.target.value)} inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,2})?" maxLength={15} placeholder="Leave blank for the full balance" />
+            </label>
+            <button type="submit" className={checkoutButtonClass} disabled={refreshing}>Update amount</button>
+          </form>
+        </details>
+      </div>
       <button type="button" aria-expanded={showProof} onClick={() => setShowProof(open => !open)} className={checkoutProofToggleClass}>{showProof ? "Hide proof form" : "Already transferred? Submit proof"}</button>
     </div>}
 
@@ -297,6 +305,6 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
       allowBankTransfer={bankAvailable}
       autoFocus
     />}
-    {invoice?.publicUrl && state !== "PAID" && state !== "UTILITY" && <a className={checkoutProofToggleClass} href={invoice.publicUrl} target="_blank" rel="noreferrer">Open rent invoice</a>}
+    {invoice?.publicUrl && state !== "PAID" && state !== "UTILITY" && <a className={checkoutTextActionClass} href={invoice.publicUrl} target="_blank" rel="noreferrer">Open rent invoice</a>}
   </PaymentCheckout>
 }

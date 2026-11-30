@@ -9,6 +9,7 @@ import {
   PaymentCheckoutLoading,
   PaymentCheckoutStatus,
   checkoutButtonClass,
+  checkoutHeadingClass,
   checkoutProofToggleClass,
   formatCheckoutDate,
   formatCheckoutRupees,
@@ -173,10 +174,10 @@ export default function UtilityPay() {
       <button type="button" aria-expanded={showProof} onClick={() => setShowProof(open => !open)} className={checkoutProofToggleClass}>{showProof ? "Hide proof form" : "Already transferred? Submit proof"}</button>
     </div>}
 
-    {details?.status === "READY" && loadError && <h1 className="text-2xl font-bold tracking-tight">Submit an existing payment</h1>}
+    {details?.status === "READY" && loadError && <h1 className={checkoutHeadingClass}>Submit an existing payment</h1>}
 
     {proofOnlyMessage && <div className="space-y-2">
-      <h1 className="text-2xl font-bold tracking-tight">Submit an existing payment</h1>
+      <h1 className={checkoutHeadingClass}>Submit an existing payment</h1>
       <p className="rounded-xl bg-amber-50 p-4 text-sm leading-relaxed text-amber-950">{proofOnlyMessage}</p>
     </div>}
 
