@@ -48,12 +48,14 @@ export function UpiPaymentOptions({ uri, qr, upiId }: { uri: string; qr: string;
         </p>
       </div>
     </div>}
-    <div id="scan-upi-qr" className={styles.qrCard}>
+    <div id="scan-upi-qr" tabIndex={-1} className={styles.qrCard}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img src={qr} alt="Scan this QR in a UPI app" width={320} height={320} className={styles.qrImage} />
       <div className="min-w-0">
         <h2 className={styles.qrTitle}>Scan the QR code</h2>
-        {links.length > 0 && <p className={styles.qrNote}>Use a UPI app on another device.</p>}
+        {links.length > 0 && <p className={styles.qrNote}>
+          Scan from another device, or save the QR and open it in BHIM’s Scan &amp; Pay.
+        </p>}
         <dl className={styles.upiId}>
           <dt>UPI ID</dt>
           <dd>{upiId}</dd>

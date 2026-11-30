@@ -13,31 +13,34 @@ describe("utility UPI app links", () => {
     expect(upiPlatform("Mozilla/5.0 (Macintosh)", "MacIntel", 0)).toBe("desktop")
   })
 
-  it("uses explicit iOS schemes while preserving the payment parameters", () => {
+  it("uses explicit iOS schemes and routes BHIM to the QR", () => {
     const options = utilityUpiAppLinks(uri, "ios", checkout)
     expect(options.otherAppHref).toBeNull()
     expect(options.apps).toEqual([
       { name: "Google Pay", href: "gpay://upi/pay?" + query },
       { name: "PhonePe", href: "phonepe://pay?" + query },
       { name: "Paytm", href: "paytmmp://pay?" + query },
-      { name: "BHIM", href: "bhim://upi/pay?" + query },
+      { name: "BHIM · Scan QR", href: "#scan-upi-qr" },
       { name: "CRED", href: "credpay://upi/pay?" + query },
       { name: "Amazon Pay", href: "amazonpay://upi/pay?" + query },
       { name: "Navi", href: "navi://pay?" + query },
     ])
   })
 
-  it("targets the selected Android package and falls back to the checkout QR", () => {
+  it("targets Android packages and routes BHIM to the QR", () => {
     const packages = [
       "com.google.android.apps.nbu.paisa.user", "com.phonepe.app", "net.one97.paytm",
-      "in.org.npci.upiapp", "com.dreamplug.androidapp", "in.amazon.mShop.android.shopping", "com.naviapp",
+      "com.dreamplug.androidapp", "in.amazon.mShop.android.shopping", "com.naviapp",
       "money.super.payments", "com.mobikwik_new", "com.hdfcbank.payzapp", "com.csam.icici.bank.imobile",
       "com.sbi.upi", "com.freecharge.android", "com.whatsapp",
     ]
     const options = utilityUpiAppLinks(uri, "android", checkout)
     const fallback = ";S.browser_fallback_url=" + encodeURIComponent(checkout + "#scan-upi-qr") + ";end"
     const intent = "intent://pay?" + query + "#Intent;scheme=upi"
-    expect(options.apps.map(link => link.href)).toEqual(packages.map(packageName =>
+    expect(options.apps.filter(link => link.href === "#scan-upi-qr")).toEqual([
+      { name: "BHIM · Scan QR", href: "#scan-upi-qr" },
+    ])
+    expect(options.apps.filter(link => link.href !== "#scan-upi-qr").map(link => link.href)).toEqual(packages.map(packageName =>
       intent + ";package=" + packageName + fallback
     ))
     expect(options.otherAppHref).toBe(intent + fallback)
