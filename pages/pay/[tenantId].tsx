@@ -270,7 +270,7 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
     {canPay && <div className="space-y-5">
       {visibleQr && <UpiPaymentOptions key={token} {...visibleQr} />}
       {!visibleQr && <div className="space-y-2">
-        <h1 className={checkoutHeadingClass}>{loadError ? "Submit an existing payment" : showBankFallback ? "Pay by bank transfer" : "Pay your rent"}</h1>
+        <h1 className={checkoutHeadingClass}>{loadError ? "Submit an existing payment" : showBankFallback ? "Pay by NEFT / RTGS" : "Pay your rent"}</h1>
         {refreshing && !loadError && <p role="status" className="text-sm text-slate-600">Preparing your UPI QR…</p>}
         {qr && !qr.uri && <p className="rounded-xl bg-amber-50 p-4 text-sm leading-relaxed text-amber-950">
           {bankAvailable ? "Use the bank details below to transfer your rent." : "Ask your landlord for payment details before transferring."}
@@ -278,7 +278,7 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
       </div>}
       <div className="space-y-2">
         {bankAvailable && qr && !loadError && <details open={showBankFallback || undefined} className={checkoutDisclosureClass}>
-          <summary className="cursor-pointer font-semibold text-blue-900">Bank transfer details</summary>
+          <summary className="cursor-pointer font-semibold text-blue-900">Bank transfer details (NEFT / RTGS)</summary>
           <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
             <dt>Bank</dt><dd className="break-words font-semibold">{invoice?.bankName || "—"}</dd>
             <dt>Account</dt><dd className="break-all font-semibold">{invoice?.accountNumber}</dd>

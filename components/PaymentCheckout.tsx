@@ -197,11 +197,11 @@ export function CheckoutProofForm({
     {allowBankTransfer && <label className={styles.proofLabel}>Payment method
       <select className={checkoutFieldClass} value={method} onChange={event => setMethod(event.target.value === "NEFT_RTGS" ? "NEFT_RTGS" : "UPI")}>
         <option value="UPI">UPI</option>
-        <option value="NEFT_RTGS">Bank transfer</option>
+        <option value="NEFT_RTGS">Bank transfer (NEFT / RTGS)</option>
       </select>
     </label>}
     <label className={styles.proofLabel}>
-      {method === "UPI" ? "UPI reference or UTR" : "Bank transfer reference"}
+      {method === "UPI" ? "UPI reference or UTR" : "NEFT / RTGS reference (UTR)"}
       <input ref={proofInput} className={checkoutFieldClass} aria-describedby="utr-help" required={!allowScreenshotOnly} minLength={6} maxLength={35} pattern="[A-Za-z0-9]+" value={utr} onChange={event => setUtr(event.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} />
       <span id="utr-help" className={styles.helpText}>
         {allowScreenshotOnly ? "Enter the reference, add a screenshot, or do both." : "Find the reference in your UPI app’s transaction details."}
