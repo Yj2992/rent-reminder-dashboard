@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import axios from "axios"
 import Link from "next/link"
 import { useRouter } from "next/router"
-import { TenantPortalInvoice, TenantPortalPaymentOrder } from "../../lib/contracts"
+import { UpiPaymentOptions } from "../../components/UpiPaymentOptions"
+import type { TenantPortalInvoice } from "../../lib/contracts"
 import {
   OWNER_BACKEND_BASE_URL,
-  PAYMENTS_CREATE_ORDER_PATH,
   PAYMENTS_MANUAL_PROOF_PATH,
   PUBLIC_INVOICES_PATH,
   canonicalPaymentStatus,
   isManualPaymentApproved,
-  isManualPaymentDeclined,
   isManualPaymentUnderReview,
   readableManualPaymentStatus,
   resolveInvoiceStatusLabel,
@@ -19,37 +18,12 @@ import {
 const backendBaseUrl =
   process.env.NEXT_PUBLIC_BACKEND_BASE_URL || OWNER_BACKEND_BASE_URL
 
-function loadRazorpayScript(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (typeof window === "undefined") return reject(new Error("Not in browser"))
-    if ((window as any).Razorpay) return resolve()
-    const script = document.createElement("script")
-    script.src = "https://checkout.razorpay.com/v1/checkout.js"
-    script.async = true
-    script.onload = () => resolve()
-    script.onerror = () => reject(new Error("Failed to load Razorpay script"))
-    document.body.appendChild(script)
-  })
-}
-
-function loadCashfreeScript(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (typeof window === "undefined") return reject(new Error("Not in browser"))
-    if ((window as any).loadCashfree || (window as any).Cashfree) return resolve()
-    const script = document.createElement("script")
-    script.src = "https://sdk.cashfree.com/js/v3/cashfree.js"
-    script.async = true
-    script.onload = () => resolve()
-    script.onerror = () => reject(new Error("Failed to load Cashfree checkout SDK"))
-    document.body.appendChild(script)
-  })
-}
-
-function newPaymentAttemptKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `checkout-${crypto.randomUUID()}`
-  }
-  return `checkout-${Date.now()}-${Math.random().toString(36).slice(2)}`
+type RentUpiCheckout = {
+  amountPaise: number
+  reference: string
+  upiId?: string | null
+  uri?: string | null
+  qr?: string | null
 }
 
 function formatAmount(amountPaise: number, currency: string) {
@@ -99,7 +73,7 @@ export default function PayPage() {
   const rawToken = Array.isArray(tenantId) ? tenantId[0] : tenantId
   const token = useMemo(() => {
     if (!rawToken) return ""
-    const decoded = decodeURIComponent(rawToken)
+    const decoded = rawToken
     return decoded
       .replace(/^\{\{1\}\}/, "")
       .replace(/^%7B%7B1%7D%7D/i, "")
@@ -107,22 +81,18 @@ export default function PayPage() {
       .trim()
   }, [rawToken])
   const [loading, setLoading] = useState(true)
-  const [paying, setPaying] = useState(false)
+  const [loadingQr, setLoadingQr] = useState(false)
+  const [checkout, setCheckout] = useState<RentUpiCheckout | null>(null)
   const [uploadingProof, setUploadingProof] = useState(false)
   const [invoice, setInvoice] = useState<TenantPortalInvoice | null>(null)
   const [error, setError] = useState("")
   const [manualMethod, setManualMethod] = useState("UPI")
-  const [manualNote, setManualNote] = useState("")
+  const [utr, setUtr] = useState("")
   const [proofFile, setProofFile] = useState<File | null>(null)
-  const [manualMessage, setManualMessage] = useState("")
-  const [partialRupees,setPartialRupees]=useState("")
-  const paymentAttempt = useRef<{ key: string; amount?: number } | null>(null)
-
-  const manualReviewStatus = invoice?.manualPaymentStatus?.trim().toUpperCase() || ""
+  const [partialRupees, setPartialRupees] = useState("")
   const paymentStatus = canonicalPaymentStatus(invoice?.status)
   const manualReviewPending = isManualPaymentUnderReview(invoice?.manualPaymentStatus)
   const manualReviewApproved = isManualPaymentApproved(invoice?.manualPaymentStatus)
-  const manualReviewDeclined = isManualPaymentDeclined(invoice?.manualPaymentStatus)
   const paid = Boolean(invoice?.alreadyPaid) || manualReviewApproved || paymentStatus === "PAID"
   const statusLabel = resolveInvoiceStatusLabel({
     paymentStatus: invoice?.status,
@@ -136,7 +106,14 @@ export default function PayPage() {
   )
 
   useEffect(() => {
-    if (!token) return
+    if (!token) {
+      if (router.isReady) {
+        setError("This payment link is invalid or no longer available.")
+        setLoading(false)
+      }
+      return
+    }
+    setCheckout(null)
     if (/^upi_[0-9a-f-]{36}$/i.test(token)) {
       void router.replace({ pathname: "/utility-pay", query: { token } })
       return
@@ -155,7 +132,7 @@ export default function PayPage() {
       })
       .catch(() => setError("This payment link is invalid or no longer available."))
       .finally(() => setLoading(false))
-  }, [token, order_id])
+  }, [token, order_id, router.isReady])
 
   async function refreshInvoice() {
     if (!token) return
@@ -171,115 +148,58 @@ export default function PayPage() {
     }
   }
 
-  async function startPayment() {
-    if (!token || !invoice || paid) return
-
-    setPaying(true)
+  async function loadCheckout() {
+    if (!token || !invoice || !collectible || loadingQr) return
+    setLoadingQr(true)
     setError("")
-
+    setCheckout(null)
     try {
-      const requestedAmount = partialRupees ? Math.round(Number(partialRupees) * 100) : undefined
-      if (requestedAmount != null && (!Number.isFinite(requestedAmount) || requestedAmount <= 0 || requestedAmount > invoice.amount)) {
-        throw new Error("Enter a partial amount up to the outstanding balance.")
-      }
-      if (!paymentAttempt.current || paymentAttempt.current.amount !== requestedAmount) {
-        paymentAttempt.current = { key: newPaymentAttemptKey(), amount: requestedAmount }
-      }
-      const createRes = await axios.post<TenantPortalPaymentOrder>(`${backendBaseUrl}${PAYMENTS_CREATE_ORDER_PATH}`, {
+      const { data } = await axios.post<RentUpiCheckout>(`${backendBaseUrl}/rent/upi/checkout`, {
         token,
-        amount: requestedAmount,
-        idempotencyKey: paymentAttempt.current.key,
+        amount: partialRupees.trim() || undefined,
       })
-      const order = createRes.data
-
-      if (order.gateway === "CASHFREE" && order.paymentSessionId) {
-        // --- 1. CASHFREE PRIMARY CHECKOUT ---
-        await loadCashfreeScript()
-        const isSandbox = order.environment?.toUpperCase() === "SANDBOX"
-        const cashfree = (window as any).Cashfree({ mode: isSandbox ? "sandbox" : "production" })
-
-        cashfree.checkout({
-          paymentSessionId: order.paymentSessionId,
-          redirectTarget: "_modal",
-        }).then((result: any) => {
-          if (result.error) {
-            setPaying(false)
-            setError(result.error.message || "Cashfree payment was cancelled or failed.")
-          }
-          if (result.paymentDetails) {
-            router.push(`/success?invoice=${encodeURIComponent(order.invoiceId)}&token=${encodeURIComponent(token)}&order_id=${encodeURIComponent(order.orderId)}`)
-          }
-        })
-      } else {
-        // --- 2. RAZORPAY FALLBACK CHECKOUT ---
-        await loadRazorpayScript()
-
-        const options: any = {
-          key: order.keyId,
-          amount: order.amount,
-          currency: order.currency,
-          name: invoice.companyName || "Rentomatic",
-          description: order.description,
-          order_id: order.orderId,
-          handler: async function () {
-            await router.push(`/success?invoice=${encodeURIComponent(order.invoiceId)}&token=${encodeURIComponent(token)}&order_id=${encodeURIComponent(order.orderId)}`)
-          },
-          prefill: {
-            name: invoice.tenantName || "",
-            email: invoice.tenantEmail || "",
-          },
-          notes: {
-            invoice_id: invoice.invoiceId,
-            invoice_number: invoice.invoiceNumber || "",
-          },
-          theme: { color: "#1f6ad8" },
-          method: { upi: true, card: true, wallet: true, netbanking: true },
-          retry: { enabled: true, max_count: 2 },
-          modal: {
-            ondismiss: () => setPaying(false),
-          },
-        }
-
-        const checkout = new (window as any).Razorpay(options)
-        checkout.on("payment.failed", () => {
-          setPaying(false)
-          setError("Payment was not completed. Please retry or use another payment method.")
-        })
-        checkout.open()
-      }
+      setCheckout(data)
     } catch (error) {
       setError(paymentErrorMessage(error))
-      setPaying(false)
+    } finally {
+      setLoadingQr(false)
     }
   }
 
   async function submitManualProof() {
-    if (!token || !invoice || paid || !proofFile) return
+    if (!token || !invoice || !collectible || uploadingProof || (!utr.trim() && !proofFile)) return
+    const formData = new FormData()
+    formData.append("token", token)
+    formData.append("method", manualMethod)
+    if (utr.trim()) formData.append("utr", utr.trim())
+    if (proofFile) formData.append("proof", proofFile)
+    const claimedAmount = checkout ? (checkout.amountPaise / 100).toFixed(2) : partialRupees.trim()
+    if (claimedAmount) formData.append("claimedAmount", claimedAmount)
 
     setUploadingProof(true)
     setError("")
-    setManualMessage("")
-
     try {
-      const formData = new FormData()
-      formData.append("token", token)
-      formData.append("method", manualMethod)
-      if (manualNote.trim()) {
-        formData.append("note", manualNote.trim())
-      }
-      formData.append("proof", proofFile)
-
-      const response = await axios.post(`${backendBaseUrl}${PAYMENTS_MANUAL_PROOF_PATH}`, formData)
-      setManualMessage(response.data?.message || "Payment proof uploaded. Your landlord will review it.")
+      await axios.post(`${backendBaseUrl}${PAYMENTS_MANUAL_PROOF_PATH}`, formData)
+      setCheckout(null)
       setProofFile(null)
-      setManualNote("")
+      setUtr("")
+      setPartialRupees("")
+      setInvoice((current) => current && ({ ...current, manualPaymentStatus: "SUBMITTED", manualPaymentMethod: manualMethod }))
       await refreshInvoice()
-    } catch {
-      setError("Could not upload payment proof. Please try again with a clear screenshot.")
+    } catch (error) {
+      setError(paymentErrorMessage(error))
     } finally {
       setUploadingProof(false)
     }
   }
+
+  const isUtilityBill = Boolean(
+    invoice?.invoiceNumber?.startsWith("EBILL-") ||
+    invoice?.invoiceNumber?.startsWith("UTIL-") ||
+    token.startsWith("util_")
+  )
+  const collectible = Boolean(invoice && !isUtilityBill && !paid && !manualReviewPending &&
+    invoice.amount > 0 && !["DRAFT", "CANCELLED", "SUPERSEDED"].includes(paymentStatus))
 
   if (loading) {
     return (
@@ -324,12 +244,6 @@ export default function PayPage() {
 
   if (!invoice) return null
 
-  const isUtilityBill = Boolean(
-    invoice?.invoiceNumber?.startsWith("EBILL-") ||
-    invoice?.invoiceNumber?.startsWith("UTIL-") ||
-    token.startsWith("util_")
-  )
-
   return (
     <main className="min-h-screen bg-[#f4f7fb] text-[#182133]">
       <header className="border-b border-[#d8e1ee] bg-white sticky top-0 z-30 shadow-2xs">
@@ -348,12 +262,12 @@ export default function PayPage() {
             </div>
           </div>
           <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
-            isUtilityBill 
-              ? "border-[#bfdbfe] bg-[#eff6ff] text-[#1e40af]" 
+            isUtilityBill
+              ? "border-[#bfdbfe] bg-[#eff6ff] text-[#1e40af]"
               : "border-[#bbf7d0] bg-[#f0fdf4] text-[#15803d]"
           }`}>
             <span className={`h-2 w-2 rounded-full ${isUtilityBill ? "bg-[#1f6ad8]" : "bg-[#15803d]"}`} />
-            {isUtilityBill ? "Secure checkout" : "1-Click UPI Checkout"}
+            {isUtilityBill ? "Secure checkout" : "Rent UPI payment"}
           </span>
         </div>
       </header>
@@ -402,14 +316,14 @@ export default function PayPage() {
               {isUtilityBill ? "How your utility payment works" : "Payment Verification Steps"}
             </h2>
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <TrustStep 
+              <TrustStep
                 title={isUtilityBill ? "1. Review bill" : "1. Review Amount"}
                 text={isUtilityBill ? "Check the provider, amount and due date." : "Check monthly rent & details."}
-                active 
+                active
               />
               <TrustStep
                 title={isUtilityBill ? "2. Pay securely" : "2. Choose Method"}
-                text={isUtilityBill ? "Your payment is collected by Rentomatic." : "UPI, Netbanking, Cards or Proof."}
+                text={isUtilityBill ? "Your payment is collected by Rentomatic." : "Scan the UPI QR or use the listed bank account."}
                 active={!paid && !manualReviewPending}
               />
               <TrustStep
@@ -418,10 +332,10 @@ export default function PayPage() {
                   isUtilityBill
                     ? "Rentomatic approves the bill. Track provider confirmation in Utilities."
                     : paid
-                    ? "Download your confirmed utility payment receipt."
+                    ? "Open your paid rent receipt."
                     : manualReviewPending
                     ? "Proof under landlord verification."
-                    : "Delivered immediately after checkout."
+                    : "Submit your transfer reference or screenshot for owner review."
                 }
                 active={paid || manualReviewPending}
               />
@@ -441,29 +355,33 @@ export default function PayPage() {
           </p>
           <p className="mt-2 text-4xl font-extrabold text-[#182133] tracking-tight">{amountText}</p>
           <p className="mt-2 text-xs text-[#60708d] leading-relaxed">
-            {isUtilityBill 
+            {isUtilityBill
               ? "Your payment is collected first. A utility confirmation is available after platform approval and provider success."
-              : "Paid rent receipts are delivered to your WhatsApp and email automatically."}
+              : "Your landlord checks the bank credit before recording your payment."}
           </p>
 
-          {!paid && !isUtilityBill && (
+          {collectible && (
             <label className="mt-5 block text-xs font-bold uppercase tracking-wider text-[#60708d]">
               Pay a partial amount (optional)
-              <input 
-                type="number" 
-                min="1" 
-                max={invoice.amount / 100} 
-                step="0.01" 
-                value={partialRupees} 
-                onChange={e => setPartialRupees(e.target.value)} 
-                placeholder={`Full balance ${amountText}`} 
+              <input
+                type="number"
+                min="0.01"
+                max={invoice.amount / 100}
+                step="0.01"
+                value={partialRupees}
+                disabled={loadingQr || uploadingProof}
+                onChange={(event) => {
+                  setPartialRupees(event.target.value)
+                  setCheckout(null)
+                }}
+                placeholder={`Full balance ${amountText}`}
                 className="mt-2 w-full rounded-2xl border border-[#d7e1ef] px-4 py-2.5 text-sm font-medium text-[#182133] outline-none focus:border-[#1f6ad8] focus:ring-2 focus:ring-[#d9e8ff]"
               />
               <span className="mt-1 block text-[11px] font-normal text-[#8091a5]">Leave blank to pay the full balance.</span>
             </label>
           )}
 
-          {manualStatusLabel && !paid && (
+          {manualStatusLabel && !paid && !manualReviewPending && (
             <div className="mt-5 rounded-2xl border border-[#dbe4f0] bg-[#f8fbff] p-4">
               <p className="text-[10px] font-bold uppercase tracking-wider text-[#60708d]">Manual Verification</p>
               <p className="mt-1 font-semibold text-[#182133]">{manualStatusLabel}</p>
@@ -497,114 +415,77 @@ export default function PayPage() {
               </a>
             )}
 
-            {!isUtilityBill && <button
-              onClick={startPayment}
-              disabled={Boolean(paid) || paying}
-              className={`w-full rounded-2xl px-4 py-3.5 text-sm font-bold text-white shadow-xs transition ${
-                paid
-                  ? "cursor-not-allowed bg-[#dcfce7] text-[#15803d] shadow-none"
-                  : "bg-gradient-to-r from-[#1f6ad8] to-[#1e40af] hover:from-[#1756b5] hover:to-[#1e3a8a] hover:shadow-md active:scale-[0.99]"
-              }`}
-            >
-              {paid ? "✓ Payment Settled" : paying ? "Opening checkout…" : "Pay with UPI / Cards"}
-            </button>}
             {isUtilityBill && !paid && <Link href="/tenant?tab=utilities" className="block text-center font-semibold text-blue-700 underline">Open Utilities for a current UPI payment link</Link>}
-
-            {!paid && paying && (
-              <p className="text-center text-xs text-[#60708d]">Keep this window open until payment is confirmed.</p>
-            )}
           </div>
 
-          {!isUtilityBill && !paid && !manualReviewPending && (
-            <>
-              <div className="mt-5 grid grid-cols-4 gap-1.5 text-center text-[10px] font-bold text-[#60708d]">
-                <span className="rounded-xl bg-[#f0f4f9] py-1.5">GPay</span>
-                <span className="rounded-xl bg-[#f0f4f9] py-1.5">PhonePe</span>
-                <span className="rounded-xl bg-[#f0f4f9] py-1.5">Paytm</span>
-                <span className="rounded-xl bg-[#f0f4f9] py-1.5">Cards</span>
-              </div>
-
-              <div className="mt-6 rounded-2xl border border-[#d8e1ee] bg-[#f8fafd] p-4">
-                  <p className="text-sm font-bold text-[#182133]">Pay by direct bank transfer / UPI ID</p>
-                  <p className="mt-1 text-xs text-[#60708d]">
-                    After payment, upload your transfer screenshot so your landlord can review and verify.
-                  </p>
-
-                  <div className="mt-4 space-y-2 rounded-xl border border-[#e2eaf5] bg-white p-3.5 text-xs text-[#182133]">
-                    {invoice.bankName && <p><span className="font-semibold text-[#60708d]">Bank:</span> {invoice.bankName}</p>}
-                    {invoice.accountNumber && <p><span className="font-semibold text-[#60708d]">Account:</span> {invoice.accountNumber}</p>}
-                    {invoice.branchName && <p><span className="font-semibold text-[#60708d]">Branch:</span> {invoice.branchName}</p>}
-                    {invoice.ifsc && <p><span className="font-semibold text-[#60708d]">IFSC:</span> {invoice.ifsc}</p>}
-                    {invoice.upi && <p><span className="font-semibold text-[#60708d]">UPI ID:</span> {invoice.upi}</p>}
-                  </div>
-
-                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
-                    {["UPI", "NEFT_RTGS"].map((option) => {
-                      const selected = manualMethod === option
-                      return (
-                        <button
-                          key={option}
-                          type="button"
-                          onClick={() => setManualMethod(option)}
-                          className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
-                            selected
-                              ? "border-[#1f6ad8] bg-[#eff6ff] text-[#1f6ad8]"
-                              : "border-[#d8e1ee] bg-white text-[#60708d]"
-                          }`}
-                        >
-                          {paymentMethodLabel(option)}
-                        </button>
-                      )
-                    })}
-                  </div>
-
-                  <label className="mt-4 block text-xs font-bold text-[#182133]">
-                    Payment screenshot
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={(event) => setProofFile(event.target.files?.[0] || null)}
-                      className="mt-1.5 block w-full rounded-xl border border-[#d8e1ee] bg-white px-3 py-2 text-xs text-[#182133]"
-                    />
-                  </label>
-
-                  <label className="mt-3 block text-xs font-bold text-[#182133]">
-                    Note or reference / UTR
-                    <textarea
-                      value={manualNote}
-                      onChange={(event) => setManualNote(event.target.value)}
-                      rows={2}
-                      placeholder="UPI reference / UTR number"
-                      className="mt-1.5 w-full resize-none rounded-xl border border-[#d8e1ee] bg-white px-3 py-2 text-xs text-[#182133] outline-none transition placeholder:text-[#9aa9c0] focus:border-[#1f6ad8] focus:ring-2 focus:ring-[#d9e8ff]"
-                    />
-                  </label>
-
-                  <button
-                    type="button"
-                    onClick={submitManualProof}
-                    disabled={uploadingProof || !proofFile}
-                    className={`mt-4 w-full rounded-xl px-4 py-2.5 text-xs font-bold transition ${
-                      uploadingProof || !proofFile
-                        ? "cursor-not-allowed bg-[#e2eaf5] text-[#9aa9c0]"
-                        : "bg-[#1f6ad8] text-white hover:bg-[#1756b5] hover:shadow-xs"
-                    }`}
-                  >
-                    {uploadingProof ? "Uploading proof..." : "Upload payment proof"}
-                  </button>
-
-                  {manualMessage && (
-                    <p className="mt-3 text-xs text-[#15803d] font-bold">{manualMessage}</p>
-                  )}
+          {collectible && (
+            <div className="mt-6 space-y-4">
+              {!checkout && <button type="button" disabled={loadingQr} onClick={loadCheckout}
+                className="w-full rounded-2xl bg-[#1f6ad8] px-4 py-3 text-sm font-bold text-white hover:bg-[#1756b5] disabled:opacity-60">
+                {loadingQr ? "Preparing QR…" : "Show UPI QR"}
+              </button>}
+              {checkout?.uri && checkout.qr && checkout.upiId && (
+                <div className="space-y-3">
+                  <p className="text-sm font-semibold">Transfer {formatAmount(checkout.amountPaise, invoice.currency)}</p>
+                  <UpiPaymentOptions uri={checkout.uri} qr={checkout.qr} upiId={checkout.upiId} />
+                  <p className="text-center text-xs text-[#60708d]">Payment reference {checkout.reference}</p>
                 </div>
-            </>
+              )}
+              {checkout && !checkout.uri && (
+                <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+                  {invoice.accountNumber && invoice.ifsc
+                    ? "A QR is unavailable for this account. You can use the bank details below."
+                    : "Ask your landlord for UPI or bank details before transferring."}
+                </p>
+              )}
+              {invoice.accountNumber && invoice.ifsc && (
+                <details className="rounded-xl border border-[#d8e1ee] p-3 text-sm">
+                  <summary className="cursor-pointer font-semibold">Bank transfer details</summary>
+                  <dl className="mt-3 space-y-2 break-all">
+                    <div><dt className="inline font-semibold">Bank </dt><dd className="inline">{invoice.bankName || "—"}</dd></div>
+                    <div><dt className="inline font-semibold">Account </dt><dd className="inline">{invoice.accountNumber}</dd></div>
+                    <div><dt className="inline font-semibold">IFSC </dt><dd className="inline">{invoice.ifsc}</dd></div>
+                  </dl>
+                </details>
+              )}
+
+              <form onSubmit={(event) => { event.preventDefault(); void submitManualProof() }}
+                className="space-y-3 rounded-2xl border border-[#d8e1ee] bg-[#f8fafd] p-4">
+                <h2 className="text-base font-bold">Already transferred?</h2>
+                <p className="text-xs leading-relaxed text-[#60708d]">Enter the amount you transferred above and submit the bank reference, a screenshot, or both.</p>
+                {invoice.accountNumber && invoice.ifsc && <label className="block text-xs font-bold">
+                  Payment method
+                  <select value={manualMethod} onChange={(event) => setManualMethod(event.target.value)}
+                    className="mt-1.5 block w-full rounded-xl border border-[#d8e1ee] bg-white px-3 py-2 text-sm">
+                    <option value="UPI">UPI</option>
+                    <option value="NEFT_RTGS">Bank transfer</option>
+                  </select>
+                </label>}
+                <label className="block text-xs font-bold">
+                  Transfer reference (UTR)
+                  <input value={utr} maxLength={35} autoComplete="off"
+                    onChange={(event) => setUtr(event.target.value)}
+                    className="mt-1.5 block w-full rounded-xl border border-[#d8e1ee] bg-white px-3 py-2 text-sm" />
+                </label>
+                <label className="block text-xs font-bold">
+                  Payment screenshot (PNG or JPEG, up to 2 MB)
+                  <input type="file" accept="image/png,image/jpeg" onChange={(event) => setProofFile(event.target.files?.[0] || null)}
+                    className="mt-1.5 block w-full rounded-xl border border-[#d8e1ee] bg-white px-3 py-2 text-xs" />
+                </label>
+                <button type="submit" disabled={uploadingProof || (!utr.trim() && !proofFile)}
+                  className="w-full rounded-xl bg-[#1f6ad8] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#1756b5] disabled:opacity-60">
+                  {uploadingProof ? "Submitting proof…" : "Submit payment proof"}
+                </button>
+              </form>
+            </div>
           )}
 
           {!paid && manualReviewPending && (
             <div className="mt-6 rounded-2xl border border-[#bfdbfe] bg-[#eff6ff] p-4">
               <p className="text-sm font-bold text-[#1e40af]">Payment proof submitted</p>
               <p className="mt-1.5 text-xs text-[#475569]">
-                Your {paymentMethodLabel(invoice.manualPaymentMethod || manualMethod)} proof has been uploaded.
-                The landlord will review it before marking this invoice paid.
+                Your {paymentMethodLabel(invoice.manualPaymentMethod || manualMethod)} proof is awaiting a bank credit check.
+                Check the status here before making another transfer.
               </p>
               <button
                 type="button"
