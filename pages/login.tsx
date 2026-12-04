@@ -1,5 +1,7 @@
 import { FormEvent, useState } from "react"
 import { useRouter } from "next/router"
+import Link from "next/link"
+import TenantAuthCard from "../components/TenantAuthCard"
 import { tenantAuth, tenantAuthConfigured } from "../lib/tenantAuth"
 
 export default function TenantLogin() {
@@ -52,18 +54,7 @@ export default function TenantLogin() {
   }
 
   return (
-    <main className="grid min-h-screen place-items-center bg-[#f4f7fb] p-5 text-[#182133] animate-fade-in-up">
-      <section className="w-full max-w-md rounded-3xl border border-[#ccd5e4] bg-white p-7 shadow-xs sm:p-8">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#1f6ad8] to-[#2563eb] font-black text-white shadow-xs text-base">
-            R
-          </span>
-          <p className="text-xs font-bold uppercase tracking-wider text-[#1f6ad8]">Rentomatic Tenant Portal</p>
-        </div>
-
-        <h1 className="mt-4 text-2xl font-extrabold tracking-tight text-[#182133] sm:text-3xl">
-          {mode === "login" ? "Tenant Login" : "Activate Your Account"}
-        </h1>
+    <TenantAuthCard title={mode === "login" ? "Sign in to your tenant workspace" : "Activate your account"}>
         <p className="mt-2 text-xs leading-5 text-[#60708d]">
           Use the registered email address provided by your landlord or property manager.
         </p>
@@ -99,6 +90,7 @@ export default function TenantLogin() {
             Email address
             <input
               type="email"
+              autoComplete="email"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               placeholder="tenant@example.com"
@@ -110,18 +102,20 @@ export default function TenantLogin() {
             Password
             <input
               type="password"
-              minLength={8}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              minLength={mode === "activate" ? 8 : undefined}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               className="mt-1.5 w-full rounded-xl border border-[#ccd5e4] bg-white px-4 py-2.5 text-xs font-semibold text-[#182133] outline-none transition placeholder:text-[#60708d] focus:border-[#1f6ad8] focus:ring-2 focus:ring-[#eff6ff]"
               required
             />
           </label>
+          {mode === "login" && <Link href="/forgot-password" className="inline-block rounded-md py-1 text-sm font-semibold text-[#1756b5] hover:underline">Forgot password?</Link>}
           <button
             disabled={busy || !tenantAuthConfigured}
             className="w-full rounded-xl bg-[#1f6ad8] px-4 py-3 text-xs font-bold text-white shadow-xs transition hover:bg-[#1756b5] active:scale-[0.99] disabled:opacity-50"
           >
-            {busy ? "Please wait…" : mode === "login" ? "Sign In →" : "Create Tenant Account →"}
+            {busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create tenant account"}
           </button>
         </form>
 
@@ -134,7 +128,6 @@ export default function TenantLogin() {
         >
           {mode === "login" ? "First time? Activate account" : "Back to sign in"}
         </button>
-      </section>
-    </main>
+    </TenantAuthCard>
   )
 }

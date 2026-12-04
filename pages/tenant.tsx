@@ -2,7 +2,11 @@ import { downloadUtilityReceipt } from "../lib/utilityReceipt"
 import axios from "axios"
 import UtilityHub from "../components/UtilityHub"
 import { currentUtilityBills, HubBill, utilityStage, utilityShareRemaining } from "../lib/utilityUi"
-import { FormEvent, useEffect, useMemo, useState } from "react"
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react"
+import TenantWorkspace, { tenantSections, type TenantTab } from "../components/TenantWorkspace"
+import TenantOverview, { TenantUpdates, type TenantUpdate } from "../components/TenantOverview"
+import TenantRentInvoices from "../components/TenantRentInvoices"
+import { formatTenantDate, summarizeTenantInvoice, tenantMoney as money, type TenantInvoice } from "../lib/tenantInvoices"
 import { useRouter } from "next/router"
 import { tenantAuth } from "../lib/tenantAuth"
 import { OWNER_BACKEND_BASE_URL } from "../lib/sharedRules"
@@ -25,20 +29,6 @@ import {
   isConditionMediaDocument,
   TenantConditionItem,
 } from "../lib/tenantConditionMedia"
-
-type Invoice = {
-  id: string
-  invoice_number?: string
-  due_date?: string
-  amount: number
-  paid_amount?: number
-  credited_amount?: number
-  refunded_amount?: number
-  late_fee_paise?: number
-  grace_period_days?: number
-  status: string
-  payment_token?: string
-}
 
 export type TenantUtilityAccount = {
   id: string
@@ -87,11 +77,12 @@ type Dashboard = {
   tenantId?: string
   tenantName?: string
   tenantEmail: string
-  invoices: Invoice[]
+  propertyName?: string
+  invoices: TenantInvoice[]
   maintenance: any[]
   leases: any[]
   documents: any[]
-  notifications: any[]
+  notifications: TenantUpdate[]
   deposit?: { originalAmountPaise: number }
   depositEntries: any[]
   utilityAccounts?: TenantUtilityAccount[]
@@ -126,16 +117,12 @@ type ProfilePayload = {
   household: Household[]
 }
 
-type Tab = "home" | "bills" | "utilities" | "maintenance" | "inspections" | "documents" | "lease" | "profile"
-
 const api = process.env.NEXT_PUBLIC_BACKEND_BASE_URL || OWNER_BACKEND_BASE_URL
 axios.defaults.timeout = 90_000
 
-const money = (p: number) =>
-  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(p / 100)
-
-const outstanding = (invoice: Invoice) =>
-  Math.max(0, invoice.amount + (invoice.late_fee_paise || 0) - (invoice.paid_amount || 0) - (invoice.credited_amount || 0))
+const closedMaintenance = new Set(["RESOLVED", "CLOSED", "CANCELLED"])
+const tenancyKey = (account: Dashboard) => account.tenantId || account.rentId
+const emptyProfile: ProfilePayload = { profile: { fullName: "" }, household: [] }
 
 const title = (s: string) =>
   s.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
@@ -165,18 +152,6 @@ const maintenanceStage = (status: string) => {
   return 0
 }
 
-const sections: Record<Tab, { label: string; description: string }> = {
-  home: { label: "Overview", description: "Your balances, upcoming payments, and tenancy updates in one place." },
-  bills: { label: "Invoices & payments", description: "Review rent invoices, remaining balances, and payment history." },
-  utilities: { label: "Utilities", description: "Track your utility bills, pay your share, and download available receipts." },
-  maintenance: { label: "Maintenance", description: "Report a problem and follow your property manager’s updates." },
-  inspections: { label: "Handover media", description: "Compare move-in and move-out photos & videos by room." },
-  documents: { label: "Documents", description: "Manage your documents and outstanding document requirements." },
-  lease: { label: "Lease & deposit", description: "Review your agreement, acknowledgements, and deposit entries." },
-  profile: { label: "Account", description: "Manage your personal details, household, and account security." },
-}
-const tabs = Object.keys(sections) as Tab[]
-
 const retryableReadStatuses = new Set([429, 502, 503, 504])
 
 async function authenticatedGet<T = any>(url: string, access: string) {
@@ -195,18 +170,20 @@ async function authenticatedGet<T = any>(url: string, access: string) {
 export default function TenantHome() {
   const router = useRouter()
   const [items, setItems] = useState<Dashboard[]>([])
-  const [selected, setSelected] = useState(0)
-  const [tab, setTab] = useState<Tab>("home")
-  useEffect(() => {
-    if (!router.isReady) return
-    const next = router.query.tab
-    setTab(typeof next === "string" && tabs.includes(next as Tab) ? next as Tab : "home")
-  }, [router.isReady, router.query.tab])
-  function navigateTab(next: Tab) {
-    setTab(next)
-    void router.push({ pathname: "/tenant", query: { ...router.query, tab: next } }, undefined, { shallow: true, scroll: false })
+  const selectedTenancy = typeof router.query.tenancy === "string" ? router.query.tenancy : ""
+  const [defaultTenancy, setDefaultTenancy] = useState("")
+  const currentTab = router.query.tab
+  const tab: TenantTab = typeof currentTab === "string" && Object.prototype.hasOwnProperty.call(tenantSections, currentTab)
+    ? currentTab as TenantTab
+    : "home"
+
+  function navigateTab(next: TenantTab) {
+    if (next === tab) return
+    setMessage("")
+    setError("")
+    void router.push({ pathname: "/tenant", query: { ...router.query, tab: next } }, undefined, { shallow: true })
   }
-  const [invoiceSearch, setInvoiceSearch] = useState("")
+
   const [refreshing, setRefreshing] = useState(false)
   async function refreshDashboard() {
     setRefreshing(true)
@@ -214,6 +191,9 @@ export default function TenantHome() {
   }
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
+  const [dashboardError, setDashboardError] = useState("")
+  const [profileError, setProfileError] = useState(false)
+  const latestLoad = useRef(0)
   const [busy, setBusy] = useState(false)
 
   const [issue, setIssue] = useState({ title: "", description: "", category: "PLUMBING", priority: "MEDIUM" })
@@ -223,7 +203,10 @@ export default function TenantHome() {
   const [message, setMessage] = useState("")
   const [progress, setProgress] = useState(0)
   const [attachments, setAttachments] = useState<Record<string, Attachment[]>>({})
-  const [profile, setProfile] = useState<ProfilePayload>({ profile: { fullName: "" }, household: [] })
+  const [profile, setProfile] = useState(emptyProfile)
+  const [documentQuery, setDocumentQuery] = useState("")
+  const [documentFilter, setDocumentFilter] = useState<"all" | "shared" | "uploaded">("all")
+  const [maintenanceFilter, setMaintenanceFilter] = useState<"active" | "closed" | "all">("all")
   const [member, setMember] = useState({ name: "", relationship: "OTHER", phone: "", email: "" })
   const [conditionStage, setConditionStage] = useState<ConditionStage>("BEFORE_RENT")
   const [conditionRoom, setConditionRoom] = useState<string>(CONDITION_ROOMS[0])
@@ -236,80 +219,98 @@ export default function TenantHome() {
   const [conditionRoomFilter, setConditionRoomFilter] = useState<string>("ALL")
   const [conditionSearch, setConditionSearch] = useState("")
   const [compressionProgress, setCompressionProgress] = useState<number | null>(null)
-  const [mediaLightbox, setMediaLightbox] = useState<{ item: TenantConditionItem; url: string } | null>(null)
+  const [mediaLightbox, setMediaLightbox] = useState<{ item: TenantConditionItem; url: string; tenancy: string } | null>(null)
 
   async function token() {
-    return (await tenantAuth?.auth.getSession()).data.session?.access_token
+    if (!tenantAuth) return undefined
+    return (await tenantAuth.auth.getSession()).data.session?.access_token
   }
 
   async function load() {
-    const access = await token()
-    if (!access) {
-      router.replace("/login")
-      return
-    }
+    const request = ++latestLoad.current
     try {
-      const [r, p] = await Promise.all([
-        authenticatedGet(`${api}${tenantRoutes.dashboard}`, access),
-        authenticatedGet(`${api}${tenantRoutes.profile}`, access).catch(() => ({
-          data: { profile: { fullName: "" }, household: [] },
-        })),
-      ])
-      setItems(r.data.accounts)
-      setProfile(p.data)
-      setSelected((current) => Math.min(current, Math.max(0, r.data.accounts.length - 1)))
-      setError("")
-    } catch (e) {
-      if (axios.isAxiosError(e) && e.response?.status === 401) {
-        await tenantAuth?.auth.signOut()
-        router.replace("/login")
+      const access = await token()
+      if (request !== latestLoad.current) return
+      if (!access) {
+        void router.replace("/login")
         return
       }
-      setError(axios.isAxiosError(e) ? String(e.response?.data?.message || e.message) : "Could not load your tenant portal")
+      const [dashboard, accountProfile] = await Promise.all([
+        authenticatedGet<{ accounts: Dashboard[] }>(`${api}${tenantRoutes.dashboard}`, access),
+        authenticatedGet<ProfilePayload>(`${api}${tenantRoutes.profile}`, access).catch(() => null),
+      ])
+      if (request !== latestLoad.current) return
+      const accounts = dashboard.data.accounts
+      setItems(accounts)
+      setDefaultTenancy((current) => accounts.some((account) => tenancyKey(account) === current)
+        ? current
+        : accounts[0] ? tenancyKey(accounts[0]) : "")
+      if (accountProfile) setProfile(accountProfile.data)
+      setProfileError(!accountProfile)
+      setDashboardError("")
+    } catch (cause) {
+      if (request !== latestLoad.current) return
+      if (axios.isAxiosError(cause) && cause.response?.status === 401) {
+        await tenantAuth?.auth.signOut()
+        void router.replace("/login")
+        return
+      }
+      setDashboardError("Could not refresh this tenancy. Try again in a moment.")
     } finally {
-      setLoading(false)
+      if (request === latestLoad.current) setLoading(false)
     }
   }
 
   useEffect(() => {
-    load()
+    void load()
+    return () => { latestLoad.current += 1 }
   }, [])
 
+  const d = items.find((item) => selectedTenancy && (tenancyKey(item) === selectedTenancy || item.rentId === selectedTenancy))
+    || items.find((item) => tenancyKey(item) === defaultTenancy)
+    || items[0]
+  const currentTenancy = d ? tenancyKey(d) : ""
+
   useEffect(() => {
-    if (!router.isReady || !items.length) return
-    const tenancy = typeof router.query.tenancy === "string" ? router.query.tenancy : ""
-    if (!tenancy) return
-    const match = items.findIndex((item) => item.tenantId === tenancy || item.rentId === tenancy)
-    if (match >= 0) setSelected(match)
-  }, [items, router.isReady, router.query.tenancy])
+    setIssue({ title: "", description: "", category: "PLUMBING", priority: "MEDIUM" })
+    setPhoto(null)
+    setAttachments({})
+    setVault({ title: "", category: "OTHER" })
+    setVaultFile(null)
+    setMember({ name: "", relationship: "OTHER", phone: "", email: "" })
+    setConditionStage("BEFORE_RENT")
+    setConditionRoom(CONDITION_ROOMS[0])
+    setConditionRating("GOOD")
+    setConditionTitle("")
+    setConditionNotes("")
+    setConditionFile(null)
+    setConditionSearch("")
+    setConditionRoomFilter("ALL")
+    setConditionStageFilter("ALL")
+    setMediaLightbox(null)
+    setDocumentQuery("")
+    setDocumentFilter("all")
+    setMaintenanceFilter("all")
+    setError("")
+    setMessage("")
+  }, [currentTenancy])
 
-  const d = items[selected]
-  const openBills = useMemo(
-    () => d?.invoices.filter((x) => ["ISSUED", "PARTIALLY_PAID", "OVERDUE", "PENDING", "UNPAID"].includes(x.status)) || [],
-    [d]
-  )
-  const paid = useMemo(() => d?.invoices.filter((x) => x.status === "PAID") || [], [d])
+  const openBills = (d?.invoices || []).filter((invoice) => summarizeTenantInvoice(invoice).open)
+  const openRentPaise = openBills.reduce((sum, invoice) => sum + summarizeTenantInvoice(invoice).balance, 0)
+  const updates = [...(d?.notifications || [])].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+  const maintenance = d?.maintenance || []
+  const activeRequests = maintenance.filter((request) => !closedMaintenance.has(request.status)).length
+  const visibleRequests = maintenance.filter((request) => maintenanceFilter === "all" ||
+    closedMaintenance.has(request.status) === (maintenanceFilter === "closed"))
 
-  const [utilityRefreshing, setUtilityRefreshing] = useState(false)
-  const dedupedUtilityBills = useMemo(() => currentUtilityBills(d?.utilityBills || []) as TenantUtilityBill[], [d?.utilityBills])
-
-  const dueUtilityBills = useMemo(
-    () => dedupedUtilityBills.filter((b) => utilityStage(b) === "due"),
-    [dedupedUtilityBills]
-  )
-
-  const openRentPaise = useMemo(
-    () => openBills.reduce((sum, invoice) => sum + outstanding(invoice), 0),
-    [openBills]
-  )
-
-  const dueUtilityPaise = useMemo(
-    () => dueUtilityBills.reduce((sum, b) => sum + utilityShareRemaining(b,
-      b.responsibility || d?.utilityAccounts?.find((a) => a.id === b.utility_account_id)?.responsibility || "TENANT_PAYS", "TENANT"), 0),
-    [dueUtilityBills, d?.utilityAccounts]
-  )
-
-  const totalDuePaise = openRentPaise + dueUtilityPaise
+  const dueUtilities = currentUtilityBills(d?.utilityBills || []).flatMap((bill) => {
+    if (utilityStage(bill) !== "due") return []
+    const account = d?.utilityAccounts?.find((item) => item.id === bill.utility_account_id)
+    const responsibility = bill.responsibility || account?.responsibility || "TENANT_PAYS"
+    if (!["TENANT_PAYS", "SHARED"].includes(responsibility)) return []
+    const share = utilityShareRemaining(bill, responsibility, "TENANT")
+    return share > 0 ? [{ id: bill.id, name: account?.operator_name || "Utility bill", dueDate: bill.due_date, share }] : []
+  })
 
   const conditionItems = useMemo(() => extractTenantConditionMedia(d?.documents || []), [d?.documents])
   const filteredConditionItems = useMemo(() => {
@@ -334,13 +335,14 @@ export default function TenantHome() {
     [regularDocuments]
   )
 
-  function selectTenancy(index: number) {
-    const account = items[index]
-    setSelected(index)
-    setTab("home")
-    if (account) {
-      router.replace({ pathname: "/tenant", query: { tenancy: account.tenantId || account.rentId } }, undefined, { shallow: true })
-    }
+  const documentSearch = documentQuery.trim().toLowerCase()
+  const visibleDocuments = regularDocuments.filter((doc) => {
+    if (documentFilter !== "all" && (doc.uploadedBy === "TENANT") !== (documentFilter === "uploaded")) return false
+    return `${doc.title || ""} ${doc.fileName || ""} ${doc.category || ""}`.toLowerCase().includes(documentSearch)
+  })
+
+  function selectTenancy(key: string) {
+    void router.push({ pathname: "/tenant", query: { ...router.query, tenancy: key } }, undefined, { shallow: true, scroll: false })
   }
 
   async function logout() {
@@ -450,7 +452,7 @@ export default function TenantHome() {
       const access = await token()
       if (!access) throw new Error("Session expired")
       const r = await authenticatedGet(`${api}${tenantRoutes.document(item.doc.id)}`, access)
-      setMediaLightbox({ item, url: r.data.url })
+      setMediaLightbox({ item, url: r.data.url, tenancy: currentTenancy })
     } catch {
       setError("Could not load media preview. Please retry.")
     }
@@ -636,37 +638,65 @@ export default function TenantHome() {
     }
   }
 
+  async function changeTenancyRecord(
+    submit: (access: string) => Promise<unknown>,
+    confirmation: string,
+    failure: string,
+  ) {
+    if (busy) return
+    setBusy(true)
+    setError("")
+    setMessage("")
+    try {
+      const access = await token()
+      if (!access) throw new Error("Please sign in again.")
+      await submit(access)
+      setMessage(confirmation)
+      await load()
+    } catch (cause) {
+      const detail = axios.isAxiosError(cause) ? cause.response?.data?.message : null
+      setError(typeof detail === "string" && detail ? detail : failure)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function removeMember(id: string) {
     if (!confirm("Remove this household member?")) return
-    const access = await token()
-    if (!access) return
-    await axios.delete(`${api}${tenantRoutes.householdMember(id)}`, { headers: { Authorization: `Bearer ${access}` } })
-    await load()
+    await changeTenancyRecord(
+      (access) => axios.delete(`${api}${tenantRoutes.householdMember(id)}`, { headers: { Authorization: `Bearer ${access}` } }),
+      "Household member removed.",
+      "Could not remove this member. Try again.",
+    )
   }
 
   async function reopen(id: string) {
     const reason = prompt("Tell your property manager why this needs more work")?.trim()
     if (!reason) return
-    const access = await token()
-    await axios.post(`${api}${tenantRoutes.maintenanceReopen(id)}`, { reason }, { headers: { Authorization: `Bearer ${access}` } })
-    setMessage("Request reopened and your property manager was notified.")
-    await load()
+    await changeTenancyRecord(
+      (access) => axios.post(`${api}${tenantRoutes.maintenanceReopen(id)}`, { reason }, { headers: { Authorization: `Bearer ${access}` } }),
+      "Request reopened and your property manager was notified.",
+      "Could not reopen this request. Try again.",
+    )
   }
 
   async function cancelMaintenance(id: string) {
     if (!confirm("Cancel this maintenance request? It will remain in your history.")) return
-    const access = await token()
-    await axios.post(`${api}${tenantRoutes.maintenanceCancel(id)}`, {}, { headers: { Authorization: `Bearer ${access}` } })
-    setMessage("Maintenance request cancelled.")
-    await load()
+    await changeTenancyRecord(
+      (access) => axios.post(`${api}${tenantRoutes.maintenanceCancel(id)}`, {}, { headers: { Authorization: `Bearer ${access}` } }),
+      "Maintenance request cancelled.",
+      "Could not cancel this request. Try again.",
+    )
   }
 
   async function acknowledgeLease(id: string) {
-    const note = prompt("Optional acknowledgement note") || undefined
-    const access = await token()
-    await axios.post(`${api}${tenantRoutes.leaseAcknowledge(id)}`, { note }, { headers: { Authorization: `Bearer ${access}` } })
-    setMessage("Lease acknowledged.")
-    await load()
+    const note = prompt("Optional acknowledgement note")
+    if (note === null) return
+    await changeTenancyRecord(
+      (access) => axios.post(`${api}${tenantRoutes.leaseAcknowledge(id)}`, { note: note.trim() || undefined }, { headers: { Authorization: `Bearer ${access}` } }),
+      "Lease acknowledged.",
+      "Could not acknowledge this lease. Try again.",
+    )
   }
 
   async function openLease(id: string) {
@@ -684,9 +714,11 @@ export default function TenantHome() {
   if (!d)
     return (
       <Message
-        text={
-          error || "Your email address is not assigned to a Tenant ID yet. Ask your property manager to add it."
-        }
+        text={dashboardError || "This email isn’t linked to a tenancy yet. Ask your property manager to invite this address."}
+        actions={<>
+          <button type="button" className="btn-primary" onClick={refreshDashboard} disabled={refreshing}>{refreshing ? "Checking…" : "Check again"}</button>
+          <button type="button" className="btn-secondary" onClick={logout}>Sign out</button>
+        </>}
       />
     )
 
@@ -696,356 +728,39 @@ export default function TenantHome() {
     d.depositEntries.filter((x) => ["DEDUCTION", "REFUND", "ADJUSTMENT_DEBIT"].includes(x.entryType)).reduce((s, x) => s + x.amountPaise, 0)
 
   return (
-    <main className="min-h-screen bg-[var(--rm-bg)] pb-24 text-[var(--rm-text)] md:pb-0">
-      <header className="sticky top-0 z-30 border-b border-[#ccd5e4] bg-[#f4f7fb]/95 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#1f6ad8] font-bold text-white shadow-sm">
-              R
-            </span>
-            <div>
-              <b className="text-lg font-semibold tracking-tight text-[#182133]">Rentomatic</b>
-              <p className="text-xs text-[#68716c]">Tenant ID · {d.tenantId || "Pending"}</p>
-            </div>
-          </div>
-          <button
-            onClick={() => navigateTab("profile")}
-            className="rounded-xl border border-[#ccd5e4] bg-white px-4 py-2 text-sm font-semibold text-[#182133] shadow-sm transition hover:border-[#1f6ad8] hover:bg-[#f0f6ff]"
-          >
-            Account
-          </button>
-        </div>
-      </header>
+    <TenantWorkspace tab={tab} navigate={navigateTab} tenantName={d.tenantName} tenancy={currentTenancy}
+      tenancies={items.map((account) => ({
+        key: tenancyKey(account),
+        label: [account.propertyName, account.tenantId].filter(Boolean).join(" · ") || account.rentId,
+      }))}
+      selectTenancy={selectTenancy} refresh={refreshDashboard} busy={busy} refreshing={refreshing}
+    >
+      {(error || dashboardError) && (
+        <p role="alert" className="mb-4 rounded-xl border border-[#f8c8c2] bg-[#fee4e1] p-4 text-sm font-medium text-[#9b2a1a]">
+          {error || dashboardError}
+        </p>
+      )}
+      {message && (
+        <p role="status" className="mb-4 rounded-xl border border-[#b0e5d8] bg-[#e2f5ed] p-4 text-sm font-medium text-[#096352]">
+          {message}
+        </p>
+      )}
 
-      <div className="mx-auto grid max-w-7xl gap-7 px-4 py-6 sm:px-6 md:grid-cols-[220px_1fr] lg:py-8">
-        <aside className="hidden h-fit rounded-2xl border border-[#ccd5e4] bg-[#0d1b29] p-3 shadow-[var(--rm-shadow)] md:sticky md:top-24 md:block">
-          <label className="block p-2 text-xs font-bold uppercase tracking-wider text-[#60708d]">Your tenancy</label>
-          {items.length > 1 ? (
-            <select
-              className="mb-3 w-full rounded-[14px] border border-[#ccd5e4] bg-[#fcfdff] p-2.5 text-sm font-semibold text-[#182133] outline-none focus:border-[#1f6ad8]"
-              value={selected}
-              onChange={(e) => {
-                selectTenancy(Number(e.target.value))
-              }}
-            >
-              {items.map((x, i) => (
-                <option value={i} key={`${x.tenantId}-${x.rentId}`}>
-                  {x.tenantId || "Tenant"} · {x.tenantName}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <div className="mb-3 rounded-[14px] border border-[#bfdbfe] bg-[#eff6ff] p-3">
-              <b className="text-sm font-bold text-[#1f6ad8]">{d.tenantId || "Tenant ID pending"}</b>
-              <p className="text-xs text-[#60708d]">{d.tenantName}</p>
-            </div>
-          )}
-          {tabs.map((x) => (
-            <button
-              key={x}
-              aria-current={tab === x ? "page" : undefined}
-              onClick={() => navigateTab(x)}
-              className={`mb-1 w-full rounded-xl px-3.5 py-2.5 text-left text-sm font-semibold transition ${
-                tab === x ? "bg-[#1f6ad8] text-white shadow-sm" : "text-[#dce6f2] hover:bg-[#213348]"
-              }`}
-            >
-              {sections[x].label}
-            </button>
-          ))}
-        </aside>
-
-        <section className="min-w-0">
-          <div className="mb-6 flex flex-wrap items-end justify-between gap-3 rounded-2xl border border-[#bfdbfe] bg-[#eff6ff] px-5 py-5 sm:px-6">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#1f6ad8]">
-                {tab === "home" ? "Your home" : "Tenant workspace"}
-              </p>
-              <h1 className="mt-1 text-3xl font-semibold tracking-[-0.025em] text-[#182133]">
-                {tab === "home" ? `Welcome, ${d.tenantName || d.tenantEmail}` : sections[tab].label}
-              </h1>
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-[#60708d]">{sections[tab].description}</p>
-            </div>
-            <button type="button" onClick={refreshDashboard} disabled={refreshing || busy} className="btn-secondary disabled:opacity-50">{refreshing ? "Refreshing…" : "Refresh status"}</button>
-            {items.length > 1 && (
-              <span className="rounded-full border border-[#dde7ff] bg-[#dde7ff] px-3.5 py-1 text-xs font-semibold text-[#1a42a5]">
-                {items.length} tenancies linked to this email account
-              </span>
-            )}
-          </div>
-
-          {items.length > 1 && (
-            <label className="mb-5 block rounded-[20px] border border-[#ccd5e4] bg-white p-3.5 shadow-sm md:hidden">
-              <span className="mb-2 block text-xs font-bold uppercase tracking-wide text-[#60708d]">Switch tenancy</span>
-              <select
-                className="w-full rounded-[14px] border border-[#ccd5e4] bg-[#fcfdff] p-3 font-semibold text-[#182133]"
-                value={selected}
-                onChange={(e) => {
-                  selectTenancy(Number(e.target.value))
-                }}
-              >
-                {items.map((x, i) => (
-                  <option value={i} key={`${x.tenantId}-${x.rentId}`}>
-                    {x.tenantId || "Tenant"} · {x.tenantName}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          {error && (
-            <p className="mb-4 rounded-[14px] border border-[#f8c8c2] bg-[#fee4e1] p-4 text-sm font-medium text-[#9b2a1a]">
-              {error}
-            </p>
-          )}
-
-          {message && (
-            <p className="mb-4 rounded-[14px] border border-[#b0e5d8] bg-[#d7f4ec] p-4 text-sm font-medium text-[#096352]">
-              {message}
-            </p>
-          )}
-
+      <div key={currentTenancy}>
           {tab === "home" && (
-            <div className="space-y-6">
-              {/* 1. HERO TOTAL DUE KPI CARD */}
-              <div className="rounded-2xl border border-[#ccd5e4] bg-white p-6 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-[#60708d]">
-                      Total Outstanding Balance
-                    </span>
-                    <h2 className="mt-1 text-3xl font-extrabold text-[#182133] sm:text-4xl">
-                      {money(totalDuePaise)}
-                    </h2>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
-                      <span className="rounded-md bg-[#eef3fe] px-2.5 py-1 font-semibold text-[#2151c5]">
-                        🏠 Rent: {money(openRentPaise)}
-                      </span>
-                      <span className="rounded-md bg-[#fef8ea] px-2.5 py-1 font-semibold text-[#b57717]">
-                        ⚡ Utilities: {money(dueUtilityPaise)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2.5">
-                    {openBills.length > 0 && openBills[0].payment_token && (
-                      <button
-                        onClick={() => router.push(`/pay/${openBills[0].payment_token}`)}
-                        className="rounded-xl bg-[#2151c5] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#1a43a7]"
-                      >
-                        Pay Rent Now ({money(openRentPaise)}) →
-                      </button>
-                    )}
-                    {dueUtilityBills.length > 0 && (
-                      <button
-                        onClick={() => navigateTab("utilities")}
-                        className="rounded-xl border border-[#c6d7f8] bg-[#f4f8ff] px-5 py-3 text-sm font-bold text-[#1f6ad8] transition hover:bg-[#eaf1ff]"
-                      >
-                        View utility bills ({money(dueUtilityPaise)})
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="mt-6 grid grid-cols-2 gap-3 border-t border-[#edf2f8] pt-4 sm:grid-cols-3">
-                  <div className="rounded-xl bg-[#f8fafc] p-3">
-                    <span className="text-[11px] font-semibold text-[#60708d]">Open Invoices</span>
-                    <p className="mt-0.5 text-base font-bold text-[#182133]">{openBills.length}</p>
-                  </div>
-                  <div className="rounded-xl bg-[#f8fafc] p-3">
-                    <span className="text-[11px] font-semibold text-[#60708d]">Maintenance Requests</span>
-                    <p className="mt-0.5 text-base font-bold text-[#182133]">
-                      {d.maintenance.filter((x) => !["RESOLVED", "CLOSED", "CANCELLED"].includes(x.status)).length}
-                    </p>
-                  </div>
-                  <div className="col-span-2 rounded-xl bg-[#f8fafc] p-3 sm:col-span-1">
-                    <span className="text-[11px] font-semibold text-[#60708d]">Security Deposit</span>
-                    <p className="mt-0.5 text-base font-bold text-[#182133]">
-                      {d.deposit ? money(balance) : "Not recorded"}
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              {/* 2. PENDING RENT INVOICES SECTION */}
-              <div className="rounded-2xl border border-[#ccd5e4] bg-white p-5 shadow-sm">
-                <div className="flex items-center justify-between border-b border-[#edf2f8] pb-3.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#eef3fe] text-xs font-bold text-[#2151c5]">🏠</span>
-                    <h3 className="text-base font-bold text-[#182133]">Rent Invoices</h3>
-                  </div>
-                  <button
-                    onClick={() => navigateTab("bills")}
-                    className="text-xs font-bold text-[#2151c5] hover:underline"
-                  >
-                    View all invoices ({d.invoices.length}) →
-                  </button>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  {openBills.length > 0 ? (
-                    openBills.map((bill) => (
-                      <div
-                        key={bill.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#dbe4f0] bg-[#fcfdff] p-4 transition hover:border-[#2151c5]"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <b className="text-sm font-bold text-[#182133]">
-                              {bill.invoice_number || "Monthly Rent Invoice"}
-                            </b>
-                            <span className="rounded-full bg-[#ffe4e1] px-2 py-0.5 text-[10px] font-bold text-[#9b2a1f]">
-                              {bill.status}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs text-[#60708d]">
-                            {bill.due_date ? `Due on ${bill.due_date}` : "Due upon receipt"}
-                            {bill.late_fee_paise ? ` · Incl. ${money(bill.late_fee_paise)} late fee` : ""}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-3">
-                          <span className="text-base font-extrabold text-[#182133]">
-                            {money(outstanding(bill))}
-                          </span>
-                          {bill.payment_token && (
-                            <button
-                              onClick={() => router.push(`/pay/${bill.payment_token}`)}
-                              className="rounded-lg bg-[#2151c5] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1a43a7]"
-                            >
-                              Pay Rent →
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="rounded-xl border border-[#b0e5d8] bg-[#f2faf7] p-4 text-xs font-semibold text-[#0f8a73]">
-                      ✓ Rent is fully up to date. No pending invoices.
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 3. MULTI-UTILITY BILLS SECTION */}
-              <div className="rounded-2xl border border-[#ccd5e4] bg-white p-5 shadow-sm">
-                <div className="flex items-center justify-between border-b border-[#edf2f8] pb-3.5">
-                  <div className="flex items-center gap-2">
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#eff6ff] text-xs font-bold text-[#1f6ad8] border border-[#bfdbfe]">🎛️</span>
-                    <h3 className="text-base font-bold text-[#182133]">Utility Bills (Electric, Water &amp; Gas)</h3>
-                  </div>
-                  <button
-                    onClick={() => navigateTab("utilities")}
-                    className="text-xs font-bold text-[#1f6ad8] hover:underline"
-                  >
-                    View utilities ({dedupedUtilityBills.length}) →
-                  </button>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  {dueUtilityBills.length > 0 ? (
-                    dueUtilityBills.map((bill) => {
-                      const acc = (d.utilityAccounts || []).find((a) => a.id === bill.utility_account_id)
-                      const opName = acc?.operator_name || bill.provider || "Utility Board"
-                      const consumer = acc?.consumer_number || bill.consumer_name || ""
-
-                      return (
-                        <div
-                          key={bill.id}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#dbe4f0] bg-[#fcfdff] p-4 transition hover:border-[#1f6ad8]"
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <b className="text-sm font-bold text-[#182133]">{opName}</b>
-                              <span className="rounded-full bg-[#fee2e2] px-2.5 py-0.5 text-[10px] font-bold text-[#b91c1c]">
-                                {bill.status}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-xs text-[#60708d]">
-                              Consumer No: <span className="font-mono font-semibold text-[#182133]">{consumer}</span>
-                              {bill.due_date ? ` · Due ${bill.due_date}` : ""}
-                              {bill.units_consumed ? ` · ${bill.units_consumed} units` : ""}
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-3">
-                            <span className="text-base font-extrabold text-[#182133]">
-                              {money(bill.bill_amount_paise)}
-                            </span>
-                            <button
-                              onClick={() => navigateTab("utilities")}
-                              className="rounded-xl bg-[#1f6ad8] px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-[#1756b5] active:scale-95"
-                            >
-                              Review utility bill →
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })
-                  ) : (
-                    <div className="rounded-xl border border-[#bfdbfe] bg-[#eff6ff] p-4 text-xs font-semibold text-[#1f6ad8]">
-                      No utility bills are ready for payment. Check Utilities for pending payments and history.
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 4. RECENT NOTIFICATIONS & QUICK ACTIONS */}
-              {d.notifications?.length > 0 && (
-                <Card title="Recent updates">
-                  {d.notifications.slice(0, 5).map((n: any) => (
-                    <div key={n.id} className="border-b border-[#ccd5e4]/50 py-3 last:border-b-0">
-                      <b className="font-bold text-[#182133]">{n.title}</b>
-                      <p className="text-sm text-[#60708d]">{n.message}</p>
-                    </div>
-                  ))}
-                </Card>
-              )}
-
-              <Card title="Quick actions">
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <Action
-                    text="Report or track maintenance"
-                    go={() => navigateTab("maintenance")}
-                  />
-                  <Action
-                    text={`${d.documents.length} shared document${d.documents.length === 1 ? "" : "s"}`}
-                    go={() => navigateTab("documents")}
-                  />
-                  <Action
-                    text="View lease & tenancy details"
-                    go={() => navigateTab("lease")}
-                  />
-                </div>
-              </Card>
-            </div>
+            <TenantOverview invoices={openBills} rentBalance={openRentPaise} utilities={dueUtilities} openRequests={activeRequests}
+              securityDeposit={d.deposit ? balance : null} documents={regularDocuments.length} updates={updates} navigate={navigateTab}
+            />
           )}
 
-          {tab === "bills" && (
-            <Card title="Rent invoices & receipts">
-              <label className="mb-5 block text-sm font-semibold">Search invoices
-                <input className="input mt-2 w-full" type="search" value={invoiceSearch} onChange={(e) => setInvoiceSearch(e.target.value)} placeholder="Invoice number, date, or status" />
-              </label>
-              <h3 className="text-base font-bold text-[#182133]">To pay</h3>
-              {openBills.length ? (
-                openBills.filter((x) => `${x.invoice_number || ""} ${x.due_date || ""} ${x.status}`.toLowerCase().includes(invoiceSearch.trim().toLowerCase())).map((x) => <Bill key={x.id} x={x} open={() => x.payment_token && router.push(`/pay/${x.payment_token}`)} />)
-              ) : (
-                <Empty text="No rent is currently due." />
-              )}
-              <h3 className="mt-8 text-base font-bold text-[#182133]">Rent Payment history</h3>
-              {paid.length ? (
-                paid.filter((x) => `${x.invoice_number || ""} ${x.due_date || ""} ${x.status}`.toLowerCase().includes(invoiceSearch.trim().toLowerCase())).map((x) => <Bill key={x.id} x={x} open={() => x.payment_token && router.push(`/pay/${x.payment_token}`)} />)
-              ) : (
-                <Empty text="No rent receipts yet." />
-              )}
-            </Card>
-          )}
+          {tab === "bills" && <TenantRentInvoices invoices={d.invoices} />}
 
           {tab === "utilities" && (
             <UtilityHub key={d.rentId} accounts={d.utilityAccounts || []} bills={d.utilityBills || []}
-              loading={utilityRefreshing} error={error}
+              loading={refreshing}
               portalRole="TENANT"
               canPay={(bill, account, payerRole) => payerRole === "TENANT" && ["TENANT_PAYS", "SHARED"].includes(bill.responsibility || account?.responsibility || "TENANT_PAYS")}
-              onRefresh={async () => { setUtilityRefreshing(true);try { await load() } finally {setUtilityRefreshing(false)} }}
+              onRefresh={refreshDashboard}
               onPay={async (bill: HubBill) => {
                 if (!["due", "checking"].includes(utilityStage(bill))) throw new Error("This bill is not ready for a new payment. Refresh its status.")
                 const access = await token()
@@ -1071,15 +786,15 @@ export default function TenantHome() {
           )}
 
           {tab === "maintenance" && (
-            <div className="grid gap-6 lg:grid-cols-2">
-              <Card title="Report a Maintenance Issue">
+            <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+              <Card title="Report an issue">
                 <p className="mb-4 rounded-xl border border-[#c7d7f5] bg-[#f0f6ff] px-4 py-3 text-xs leading-5 text-[#33415c]">
                   Requests, photos and status updates are shared with your property manager in the same maintenance record.
                 </p>
                 <form onSubmit={report} className="space-y-4">
                   <div>
                     <label className="block text-xs font-bold text-[#60708d]">Category</label>
-                    <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+                    <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                       {[
                         { id: "PLUMBING", label: "🚰 Plumbing" },
                         { id: "ELECTRICAL", label: "⚡ Electrical" },
@@ -1178,10 +893,20 @@ export default function TenantHome() {
                 </form>
               </Card>
 
-              <Card title="Your Maintenance Requests">
-                {d.maintenance.length ? (
+              <Card title="Maintenance requests">
+                {maintenance.length > 0 && (
+                  <label className="mb-4 block text-sm font-semibold text-[#33415c]">
+                    Request status
+                    <select className="input mt-1.5" value={maintenanceFilter} onChange={(event) => setMaintenanceFilter(event.target.value as typeof maintenanceFilter)}>
+                      <option value="all">All requests ({maintenance.length})</option>
+                      <option value="active">Active ({activeRequests})</option>
+                      <option value="closed">Closed ({maintenance.length - activeRequests})</option>
+                    </select>
+                  </label>
+                )}
+                {visibleRequests.length ? (
                   <div className="space-y-4">
-                    {d.maintenance.map((x) => {
+                    {visibleRequests.map((x) => {
                       const isClosed = ["RESOLVED", "CLOSED"].includes(x.status)
                       const isCancelled = x.status === "CANCELLED"
                       const canCancel = ["ISSUE_REPORTED", "OPEN", "TRIAGED", "REOPENED"].includes(x.status)
@@ -1293,6 +1018,7 @@ export default function TenantHome() {
 
                             {isClosed && (
                               <button
+                                disabled={busy}
                                 onClick={() => reopen(x.id)}
                                 className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
                               >
@@ -1301,6 +1027,7 @@ export default function TenantHome() {
                             )}
                             {canCancel && (
                               <button
+                                disabled={busy}
                                 onClick={() => cancelMaintenance(x.id)}
                                 className="rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50"
                               >
@@ -1333,7 +1060,7 @@ export default function TenantHome() {
                     })}
                   </div>
                 ) : (
-                  <Empty text="No maintenance requests yet. Report an issue anytime." />
+                  <Empty text={maintenance.length ? "No requests match this status." : "No maintenance requests yet. Report an issue anytime."} />
                 )}
               </Card>
             </div>
@@ -1673,7 +1400,7 @@ export default function TenantHome() {
                 </Card>
               </div>
 
-              {mediaLightbox && (
+              {mediaLightbox?.tenancy === currentTenancy && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4" role="dialog" aria-modal="true">
                   <div className="w-full max-w-3xl overflow-hidden rounded-3xl bg-white shadow-2xl">
                     <div className="flex items-center justify-between border-b border-[#edf2f8] px-5 py-3.5">
@@ -1710,7 +1437,7 @@ export default function TenantHome() {
           )}
 
           {tab === "documents" && (
-            <div className="grid gap-5 lg:grid-cols-2">
+            <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
               <Card title="Document vault">
                 <p className="mb-4 rounded-xl border border-[#c7d7f5] bg-[#f0f6ff] px-4 py-3 text-xs leading-5 text-[#33415c]">
                   Landlord files are read-only. Files you upload are shared only with the manager of this tenancy and can be replaced here.
@@ -1732,8 +1459,24 @@ export default function TenantHome() {
                     </div>
                   </div>
                 )}
-                {regularDocuments.length ? (
-                  regularDocuments.map((x) => (
+                {regularDocuments.length > 0 && (
+                  <div className="mb-2 grid gap-3 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+                    <label className="text-sm font-semibold text-[#33415c]">
+                      Search documents
+                      <input type="search" className="input mt-1.5" value={documentQuery} onChange={(event) => setDocumentQuery(event.target.value)} placeholder="Name or category" />
+                    </label>
+                    <label className="text-sm font-semibold text-[#33415c]">
+                      Uploaded by
+                      <select className="input mt-1.5" value={documentFilter} onChange={(event) => setDocumentFilter(event.target.value as typeof documentFilter)}>
+                        <option value="all">Everyone</option>
+                        <option value="shared">Landlord</option>
+                        <option value="uploaded">You</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+                {visibleDocuments.length ? (
+                  visibleDocuments.map((x) => (
                     <div key={x.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ccd5e4] py-4 last:border-b-0">
                       <button onClick={() => openDoc(x.id)} className="min-w-0 flex-1 text-left">
                         <b className="font-bold text-[#182133]">{x.title}</b>
@@ -1769,7 +1512,7 @@ export default function TenantHome() {
                     </div>
                   ))
                 ) : (
-                  <Empty text="No documents have been shared yet." />
+                  <Empty text={regularDocuments.length ? "No documents match your filters." : "No documents have been added to this tenancy."} />
                 )}
               </Card>
               <Card title="Upload a document">
@@ -1805,14 +1548,14 @@ export default function TenantHome() {
           )}
 
           {tab === "lease" && (
-            <div className="grid gap-5 lg:grid-cols-2">
+            <div className="grid items-start gap-5 xl:grid-cols-2">
               <Card title="Lease details">
                 {d.leases.length ? (
                   d.leases.map((x) => (
                     <div key={x.id} className="border-b border-[#ccd5e4] py-3 last:border-b-0">
                       <b className="font-bold text-[#182133]">{x.title}</b>
                       <p className="mt-1 text-sm text-[#60708d]">
-                        Ends {x.leaseEndOn} · {title(x.status)}
+                        {[x.leaseStartOn && `Starts ${formatTenantDate(x.leaseStartOn)}`, x.leaseEndOn && `Ends ${formatTenantDate(x.leaseEndOn)}`, x.status && title(x.status)].filter(Boolean).join(" · ")}
                       </p>
                       <button
                         onClick={() => openLease(x.id)}
@@ -1827,6 +1570,7 @@ export default function TenantHome() {
                       ) : (
                         x.acknowledgementRequired !== false && (
                           <button
+                            disabled={busy}
                             onClick={() => acknowledgeLease(x.id)}
                             className="ml-2 mt-3 rounded-[12px] bg-[#2151c5] px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-[#1a43a7]"
                           >
@@ -1849,7 +1593,7 @@ export default function TenantHome() {
                   <div key={x.id} className="mt-3 flex justify-between border-t border-[#ccd5e4]/50 pt-3 text-xs">
                     <span>
                       <b className="text-[#182133]">{title(x.entryType)}</b>
-                      <small className="block text-[#60708d]">{x.description}</small>
+                      <small className="block text-[#60708d]">{[formatTenantDate(x.occurredOn), x.description].filter(Boolean).join(" · ")}</small>
                     </span>
                     <b className="text-[#182133]">{money(x.amountPaise)}</b>
                   </div>
@@ -1858,62 +1602,67 @@ export default function TenantHome() {
             </div>
           )}
 
+          {tab === "updates" && <Card title="Tenancy updates"><TenantUpdates updates={updates} /></Card>}
+
           {tab === "profile" && (
-            <div className="grid gap-5 lg:grid-cols-2">
+            <div className="grid items-start gap-5 xl:grid-cols-2">
               <Card title="Your profile">
-                <form onSubmit={saveProfile} className="space-y-3.5">
-                  <label className="block text-sm font-semibold text-[#182133]">
-                    Registered email
-                    <input
-                      type="email"
-                      readOnly
-                      className="input mt-1 bg-[#f4f7fb] text-[#60708d]"
-                      value={d.tenantEmail}
-                    />
-                  </label>
-                  <label className="block text-sm font-semibold text-[#182133]">
-                    Full name
-                    <input
-                      required
-                      className="input mt-1"
-                      value={profile.profile.fullName}
-                      onChange={(e) => setProfile({ ...profile, profile: { ...profile.profile, fullName: e.target.value } })}
-                    />
-                  </label>
-                  <label className="block text-sm font-semibold text-[#182133]">
-                    Phone
-                    <input
-                      type="tel"
-                      className="input mt-1"
-                      value={profile.profile.phone || ""}
-                      onChange={(e) => setProfile({ ...profile, profile: { ...profile.profile, phone: e.target.value } })}
-                    />
-                  </label>
-                  <label className="block text-sm font-semibold text-[#182133]">
-                    Emergency contact
-                    <input
-                      className="input mt-1"
-                      value={profile.profile.emergencyContactName || ""}
-                      onChange={(e) =>
-                        setProfile({ ...profile, profile: { ...profile.profile, emergencyContactName: e.target.value } })
-                      }
-                    />
-                  </label>
-                  <label className="block text-sm font-semibold text-[#182133]">
-                    Emergency phone
-                    <input
-                      type="tel"
-                      className="input mt-1"
-                      value={profile.profile.emergencyContactPhone || ""}
-                      onChange={(e) =>
-                        setProfile({ ...profile, profile: { ...profile.profile, emergencyContactPhone: e.target.value } })
-                      }
-                    />
-                  </label>
-                  <button disabled={busy} className="btn-primary w-full">
-                    Save profile
-                  </button>
-                </form>
+                {profileError && <p role="alert" className="mb-4 rounded-xl bg-[#fff3db] p-3 text-sm text-[#7a4d09]">Your profile couldn’t load. Refresh the page before editing your details.</p>}
+                <fieldset disabled={profileError}>
+                  <form onSubmit={saveProfile} className="space-y-3.5">
+                    <label className="block text-sm font-semibold text-[#182133]">
+                      Registered email
+                      <input
+                        type="email"
+                        readOnly
+                        className="input mt-1 bg-[#f4f7fb] text-[#60708d]"
+                        value={d.tenantEmail}
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[#182133]">
+                      Full name
+                      <input
+                        required
+                        className="input mt-1"
+                        value={profile.profile.fullName}
+                        onChange={(e) => setProfile({ ...profile, profile: { ...profile.profile, fullName: e.target.value } })}
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[#182133]">
+                      Phone
+                      <input
+                        type="tel"
+                        className="input mt-1"
+                        value={profile.profile.phone || ""}
+                        onChange={(e) => setProfile({ ...profile, profile: { ...profile.profile, phone: e.target.value } })}
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[#182133]">
+                      Emergency contact
+                      <input
+                        className="input mt-1"
+                        value={profile.profile.emergencyContactName || ""}
+                        onChange={(e) =>
+                          setProfile({ ...profile, profile: { ...profile.profile, emergencyContactName: e.target.value } })
+                        }
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[#182133]">
+                      Emergency phone
+                      <input
+                        type="tel"
+                        className="input mt-1"
+                        value={profile.profile.emergencyContactPhone || ""}
+                        onChange={(e) =>
+                          setProfile({ ...profile, profile: { ...profile.profile, emergencyContactPhone: e.target.value } })
+                        }
+                      />
+                    </label>
+                    <button disabled={busy} className="btn-primary w-full">
+                      Save profile
+                    </button>
+                  </form>
+                </fieldset>
               </Card>
               <Card title="Household members">
                 <form onSubmit={addMember} className="grid gap-3 sm:grid-cols-2">
@@ -1944,7 +1693,7 @@ export default function TenantHome() {
                     value={member.email}
                     onChange={(e) => setMember({ ...member, email: e.target.value })}
                   />
-                  <button disabled={busy} className="btn-primary sm:col-span-2">
+                  <button disabled={busy || profileError} className="btn-primary sm:col-span-2">
                     Add member
                   </button>
                 </form>
@@ -1960,7 +1709,7 @@ export default function TenantHome() {
                             {x.phone ? ` · ${x.phone}` : ""}
                           </small>
                         </span>
-                        <button onClick={() => removeMember(x.id)} className="font-semibold text-[#c53b27] hover:underline">
+                        <button disabled={busy || profileError} onClick={() => removeMember(x.id)} className="font-semibold text-[#c53b27] hover:underline">
                           Remove
                         </button>
                       </div>
@@ -1987,102 +1736,16 @@ export default function TenantHome() {
               </Card>
             </div>
           )}
-        </section>
       </div>
-
-      <nav
-        aria-label="Tenant portal"
-        className="fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-[#ccd5e4] bg-white/95 px-2 pb-[max(.5rem,env(safe-area-inset-bottom))] pt-2 shadow-[0_-12px_36px_rgba(24,33,51,0.10)] backdrop-blur-xl md:hidden"
-      >
-        {tabs.map((x) => (
-          <button
-            key={x}
-            onClick={() => navigateTab(x)}
-            aria-current={tab === x ? "page" : undefined}
-            className={`min-h-12 min-w-24 shrink-0 rounded-xl px-3 py-2 text-xs font-bold transition ${
-              tab === x ? "bg-[#dde7ff] text-[#1a43a7]" : "text-[#60708d]"
-            }`}
-          >
-            {sections[x].label}
-          </button>
-        ))}
-      </nav>
-    </main>
+    </TenantWorkspace>
   )
 }
 
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="mt-5 rounded-2xl border border-[#ccd5e4] bg-white p-5 shadow-[var(--rm-shadow)] sm:p-6">
+    <div className="min-w-0 rounded-2xl border border-[#d7e0ec] bg-white p-4 shadow-[var(--rm-shadow)] sm:p-5">
       <h2 className="mb-4 text-lg font-semibold tracking-tight text-[#182133]">{title}</h2>
       {children}
-    </div>
-  )
-}
-
-function Stat({ label, value, accent = false }: { label: string; value: string; accent?: boolean }) {
-  return (
-    <div className="rounded-2xl border border-[#ccd5e4] bg-white p-5 shadow-[var(--rm-shadow)]">
-      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#68716c]">{label}</p>
-      <b className={`mt-1.5 block text-2xl font-semibold tracking-tight ${accent ? "text-[#2151c5]" : "text-[#182133]"}`}>{value}</b>
-    </div>
-  )
-}
-
-function Action({ text, go }: { text: string; go: () => void }) {
-  return (
-    <button
-      onClick={go}
-      className="rounded-xl border border-[#ccd5e4] bg-[#f8faff] p-4 text-left font-semibold transition hover:border-[#b4c2d6] hover:bg-[#f0f6ff]"
-    >
-      <span className="block text-sm text-[#182133]">{text}</span>
-      <span className="mt-2 block text-xs font-bold text-[#2151c5]">Open →</span>
-    </button>
-  )
-}
-
-function Bill({ x, open }: { x: Invoice; open: () => void }) {
-  const due = outstanding(x)
-  const refunded = (x.refunded_amount || 0) > 0
-  const failed = x.status === "PAYMENT_FAILED"
-  return (
-    <div
-      className={`flex flex-wrap items-center justify-between gap-3 border-b border-[#ccd5e4] py-4 last:border-b-0 ${
-        failed ? "rounded-[14px] bg-[#fee4e1] p-3 border-0" : ""
-      }`}
-    >
-      <span>
-        <b className="font-bold text-[#182133]">{x.invoice_number || "Rent invoice"}</b>
-        <small className="block text-xs text-[#60708d]">
-          Due {x.due_date || "—"} · {failed ? "Payment failed — no charge confirmed" : title(x.status)}
-          {x.grace_period_days ? ` · ${x.grace_period_days}-day grace` : ""}
-        </small>
-        {x.late_fee_paise ? <small className="block text-xs font-semibold text-[#82530c]">Includes {money(x.late_fee_paise)} late fee</small> : null}
-        {refunded && (
-          <small className="mt-1 block text-xs font-semibold text-[#1a42a5]">
-            Refund processed: {money(x.refunded_amount || 0)}. Your balance has been recalculated.
-          </small>
-        )}
-      </span>
-      <span className="text-right">
-        <b className="text-base font-bold text-[#182133]">{money(x.status === "PAID" ? x.amount + (x.late_fee_paise || 0) : due)}</b>
-        {x.paid_amount || x.credited_amount || x.refunded_amount ? (
-          <small className="block text-xs text-[#60708d]">
-            Original {money(x.amount)} · paid {money(x.paid_amount || 0)}
-            {refunded ? ` · refunded ${money(x.refunded_amount || 0)}` : ""}
-          </small>
-        ) : null}
-      </span>
-      {x.payment_token && (
-        <button
-          onClick={open}
-          className={`rounded-[12px] px-4 py-2 text-xs font-bold text-white shadow-sm transition ${
-            x.status === "PAID" ? "bg-[#0f8a73] hover:bg-[#0c725f]" : failed ? "bg-[#c53b27] hover:bg-[#a82d1c]" : "bg-[#2151c5] hover:bg-[#1a43a7]"
-          }`}
-        >
-          {x.status === "PAID" ? "Receipt" : failed ? "Retry safely" : "Pay balance"}
-        </button>
-      )}
     </div>
   )
 }
@@ -2091,7 +1754,7 @@ function Empty({ text }: { text: string }) {
   return <p className="my-3 rounded-[14px] bg-[#e7eef8] p-4 text-xs font-medium text-[#60708d]">{text}</p>
 }
 
-function Message({ text }: { text: string }) {
+function Message({ text, actions }: { text: string; actions?: React.ReactNode }) {
   return (
     <main className="grid min-h-screen place-items-center bg-[#f4f7fb] p-6 text-[#182133]">
       <div className="max-w-md rounded-[20px] border border-[#ccd5e4] bg-white p-8 text-center shadow-sm">
@@ -2099,7 +1762,8 @@ function Message({ text }: { text: string }) {
           R
         </span>
         <b className="mt-3 block text-2xl font-bold tracking-tight text-[#182133]">Rentomatic</b>
-        <p className="mt-2 text-sm text-[#60708d]">{text}</p>
+        <p role="status" className="mt-2 text-sm text-[#60708d]">{text}</p>
+        {actions && <div className="mt-5 flex flex-wrap justify-center gap-2">{actions}</div>}
       </div>
     </main>
   )

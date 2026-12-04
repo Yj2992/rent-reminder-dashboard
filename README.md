@@ -1,56 +1,22 @@
 # Rentomatic Tenant Portal
 
-This portal is the public payment surface for tenant invoice links.
+Tenants sign in at `/login` to view their tenancy at `/tenant`. The workspace includes rent invoices, utilities, maintenance, the document vault, lease and deposit records, handover media, updates, and household settings.
 
-## What it does
-
-- Opens public invoice links from the backend
-- Starts Razorpay checkout through backend-generated orders
-- Redirects tenants to success and failure states
-- Shows the latest invoice PDF after payment verification finishes
+Invoice links still open `/pay/<token>`. Rent and utility checkouts use the existing UPI and payment proof flows. The Ktor backend handles authorization, proof review, balance updates, and receipt access.
 
 ## Environment
 
-Set this in Render:
+- `NEXT_PUBLIC_BACKEND_BASE_URL` points to the Rentomatic Ktor backend.
+- `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` configure tenant sign-in. Use the project's publishable or legacy anon key.
 
-- `NEXT_PUBLIC_BACKEND_BASE_URL=https://ktor-sendgrid-backend.onrender.com`
+In Supabase Auth URL Configuration, allow the exact tenant portal URLs for `/tenant` and `/reset-password` on each deployed tenant hostname. Supabase sends the password recovery email and returns the tenant to `/reset-password`.
 
-## Important architecture note
-
-This portal does not own payment verification or webhooks.
-
-Those server-side responsibilities live in the Ktor backend:
-
-- create Razorpay order
-- verify payment signature
-- process Razorpay webhook
-- mark invoice as paid
-- generate the paid invoice PDF
-- send receipt email
-
-## Render
-
-The included [`render.yaml`](/Users/nonijoysar/Rentomatic-tenant-portal/render.yaml) is ready for deployment as a Node web service.
-
-Use:
-
-- Build command: `npm ci && npm run build`
-- Start command: `npm run start -- -p $PORT`
-
-## Local run
+## Development
 
 ```bash
 npm ci
+npm test
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000)
-
-## Payment entry
-
-The home page accepts either:
-
-- the full invoice link from email
-- only the token after `/pay/`
-
-Both routes forward to the same live payment page.
+Render builds the portal with `npm ci && npm run build` and starts it with `npm run start -- -p $PORT`.
