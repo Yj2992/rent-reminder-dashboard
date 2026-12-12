@@ -141,20 +141,22 @@ export type CheckoutPaymentProof = {
   utr: string
   proof: File | null
   claimedAmount: string
-  method: "UPI" | "NEFT_RTGS"
+  method: "UPI" | "NEFT_RTGS" | "CHEQUE"
+  chequeNumber?: string
 }
 
 export function CheckoutProofForm({
-  onSubmit, getError, allowScreenshotOnly = false, allowBankTransfer = false, autoFocus = false, standalone = false,
+  onSubmit, getError, allowScreenshotOnly = false, allowBankTransfer = false, cheque = false, autoFocus = false, standalone = false,
 }: {
   onSubmit: (data: CheckoutPaymentProof) => Promise<void>
   getError: (error: unknown) => string
   allowScreenshotOnly?: boolean
   allowBankTransfer?: boolean
+  cheque?: boolean
   autoFocus?: boolean
   standalone?: boolean
 }) {
-  const [utr, setUtr] = useState("")
+  const [reference, setReference] = useState("")
   const [proof, setProof] = useState<File | null>(null)
   const [method, setMethod] = useState<CheckoutPaymentProof["method"]>("UPI")
   const [claimedAmount, setClaimedAmount] = useState("")
@@ -171,8 +173,13 @@ export function CheckoutProofForm({
     event.preventDefault()
     if (submitting.current) return
     setError("")
-    const reference = utr.trim()
-    if (!reference && (!allowScreenshotOnly || !proof)) {
+    const paymentReference = reference.trim()
+    const amount = claimedAmount.trim()
+    if (cheque && (!/^[0-9]{6}$/.test(paymentReference) || !proof || Number(amount) <= 0)) {
+      setError("Enter the six-digit cheque number and amount, and attach a cheque photo.")
+      return
+    }
+    if (!cheque && !paymentReference && (!allowScreenshotOnly || !proof)) {
       setError(allowScreenshotOnly ? "Enter a transfer reference or add a screenshot." : "Enter the UPI reference or UTR.")
       return
     }
@@ -183,7 +190,13 @@ export function CheckoutProofForm({
     submitting.current = true
     setBusy(true)
     try {
-      await onSubmit({ utr: reference, proof, claimedAmount: claimedAmount.trim(), method })
+      await onSubmit({
+        utr: cheque ? "" : paymentReference,
+        chequeNumber: cheque ? paymentReference : undefined,
+        proof,
+        claimedAmount: amount,
+        method: cheque ? "CHEQUE" : method,
+      })
     } catch (error) {
       setError(getError(error))
     } finally {
@@ -193,31 +206,40 @@ export function CheckoutProofForm({
   }
 
   return <form id="payment-proof" aria-labelledby="payment-proof-title" onSubmit={submit} className={styles.proof}>
-    <h2 id="payment-proof-title" className={standalone ? "sr-only" : styles.proofTitle}>Confirm your transfer</h2>
-    {allowBankTransfer && <label className={styles.proofLabel}>Payment method
+    <h2 id="payment-proof-title" className={standalone ? "sr-only" : styles.proofTitle}>{cheque ? "Submit cheque details" : "Confirm your transfer"}</h2>
+    {cheque && <p className={styles.helpText}>Give the physical cheque to your landlord. They’ll confirm the payment after it clears in their bank.</p>}
+    {!cheque && allowBankTransfer && <label className={styles.proofLabel}>Payment method
       <select className={checkoutFieldClass} value={method} onChange={event => setMethod(event.target.value === "NEFT_RTGS" ? "NEFT_RTGS" : "UPI")}>
         <option value="UPI">UPI</option>
         <option value="NEFT_RTGS">Bank transfer (NEFT / RTGS)</option>
       </select>
     </label>}
     <label className={styles.proofLabel}>
-      {method === "UPI" ? "UPI reference or UTR" : "NEFT / RTGS reference (UTR)"}
-      <input ref={proofInput} className={checkoutFieldClass} aria-describedby="utr-help" required={!allowScreenshotOnly} minLength={6} maxLength={35} pattern="[A-Za-z0-9]+" value={utr} onChange={event => setUtr(event.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} />
-      <span id="utr-help" className={styles.helpText}>
-        {allowScreenshotOnly ? "Enter the reference, add a screenshot, or do both." : "Find the reference in your UPI app’s transaction details."}
+      {cheque ? "Cheque number (CN)" : method === "UPI" ? "UPI reference or UTR" : "NEFT / RTGS reference (UTR)"}
+      <input ref={proofInput} className={checkoutFieldClass} aria-describedby="payment-reference-help"
+        required={cheque || !allowScreenshotOnly} minLength={6} maxLength={cheque ? 6 : 35}
+        pattern={cheque ? "[0-9]{6}" : "[A-Za-z0-9]+"} inputMode={cheque ? "numeric" : undefined}
+        value={reference} onChange={event => setReference(event.target.value)} autoCapitalize="characters" autoComplete="off" spellCheck={false} />
+      <span id="payment-reference-help" className={styles.helpText}>
+        {cheque ? "Enter the six digits printed on the cheque, including any leading zeros." :
+          allowScreenshotOnly ? "Enter the reference, add a screenshot, or do both." : "Find the reference in your UPI app’s transaction details."}
       </span>
     </label>
-    <label className={styles.proofLabel}>Payment screenshot <span className="font-normal text-slate-600">(optional)</span>
-      <input type="file" accept="image/png,image/jpeg" onChange={event => setProof(event.target.files?.[0] ?? null)} className={styles.file} />
+    <label className={styles.proofLabel}>
+      {cheque ? "Cheque photo" : <>Payment screenshot <span className="font-normal text-slate-600">(optional)</span></>}
+      <input type="file" required={cheque} accept="image/png,image/jpeg" onChange={event => setProof(event.target.files?.[0] ?? null)} className={styles.file} />
       <span className={styles.helpText}>PNG or JPEG, up to 2 MB.</span>
     </label>
-    <details className={styles.disclosure} onToggle={event => { if (!event.currentTarget.open) setClaimedAmount("") }}>
+    {cheque ? <label className={styles.proofLabel}>Amount written on the cheque in rupees
+      <input className={checkoutFieldClass} value={claimedAmount} onChange={event => setClaimedAmount(event.target.value)}
+        inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,2})?" maxLength={15} placeholder="0.00" required />
+    </label> : <details className={styles.disclosure} onToggle={event => { if (!event.currentTarget.open) setClaimedAmount("") }}>
       <summary className="cursor-pointer font-semibold text-blue-900">Transferred a different amount?</summary>
       <label className="mt-3 block">Amount transferred in rupees
         <input className={checkoutFieldClass} value={claimedAmount} onChange={event => setClaimedAmount(event.target.value)} inputMode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,2})?" maxLength={15} placeholder="0.00" />
       </label>
-    </details>
+    </details>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    <button type="submit" disabled={busy} className={checkoutButtonClass}>{busy ? "Submitting…" : "Submit for bank review"}</button>
+    <button type="submit" disabled={busy} className={checkoutButtonClass}>{busy ? "Submitting…" : cheque ? "Submit cheque for review" : "Submit for bank review"}</button>
   </form>
 }

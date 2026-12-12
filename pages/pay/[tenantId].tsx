@@ -79,7 +79,7 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
   const [qr, setQr] = useState<RentQr | null>(null)
   const [amountDraft, setAmountDraft] = useState("")
   const [requestedAmount, setRequestedAmount] = useState("")
-  const [showProof, setShowProof] = useState(false)
+  const [proofMode, setProofMode] = useState<"transfer" | "cheque" | null>(null)
   const [showDeclinedOptions, setShowDeclinedOptions] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState("")
@@ -90,6 +90,8 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
   const declined = state === "DECLINED" && !showDeclinedOptions
   const canPay = state === "READY" || state === "PARTIAL" || (state === "DECLINED" && showDeclinedOptions)
   const bankAvailable = Boolean(invoice?.accountNumber && invoice?.ifsc)
+  const chequeOnFile = invoice?.manualPaymentMethod === "CHEQUE"
+  const correctionMode = chequeOnFile ? "cheque" : "transfer"
 
   useEffect(() => {
     if (!ready) return
@@ -181,7 +183,7 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
     setRequestedAmount(next)
   }
 
-  async function submitProof({ utr, proof, claimedAmount, method }: CheckoutPaymentProof) {
+  async function submitProof({ utr, chequeNumber, proof, claimedAmount, method }: CheckoutPaymentProof) {
     if (!invoice || !(canPay || declined) || submitting.current) return
     submitting.current = true
     invalidateLoad.current?.()
@@ -191,15 +193,16 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
       form.append("token", token)
       form.append("method", method)
       if (utr) form.append("utr", utr)
+      if (chequeNumber) form.append("chequeNumber", chequeNumber)
       if (proof) form.append("proof", proof)
-      const amount = claimedAmount || (qr ? (qr.amountPaise / 100).toFixed(2) : requestedAmount)
+      const amount = claimedAmount || (method !== "CHEQUE" ? (qr ? (qr.amountPaise / 100).toFixed(2) : requestedAmount) : "")
       if (amount) form.append("claimedAmount", amount)
       await axios.post(api + PAYMENTS_MANUAL_PROOF_PATH, form)
       submitted = true
       setInvoice({ ...invoice, manualPaymentStatus: "SUBMITTED", manualPaymentMethod: method })
       setQr(null)
       setLoadError("")
-      setShowProof(false)
+      setProofMode(null)
       setAmountDraft("")
       setRequestedAmount("")
       setShowDeclinedOptions(false)
@@ -232,7 +235,8 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
       ["Payment reference", qr?.reference],
     ] : undefined}
     steps={[
-      showBankFallback || ["NEFT_RTGS", "BANK_TRANSFER"].includes(invoice?.manualPaymentMethod || "") ? "Bank transfer" : "UPI transfer",
+      proofMode === "cheque" || (chequeOnFile && !canPay) ? "Cheque" :
+        showBankFallback || ["NEFT_RTGS", "BANK_TRANSFER"].includes(invoice?.manualPaymentMethod || "") ? "Bank transfer" : "UPI transfer",
       "Proof review", "Funds received", "Rent paid",
     ]}
     step={step}
@@ -244,22 +248,26 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
     {!invoice && <PaymentCheckoutLoading title="Rent checkout" loadError={loadError} />}
 
     {state === "REVIEW" && <PaymentCheckoutStatus
-      title="Proof received"
-      text="Your landlord will match your transfer to a bank credit. Revisit this link to check the result before making another payment."
+      title={chequeOnFile ? "Cheque awaiting clearance" : "Proof received"}
+      text={chequeOnFile
+        ? "Your landlord will review the cheque after it clears in their bank. Revisit this link for the result."
+        : "Your landlord will match your transfer to a bank credit. Revisit this link to check the result before making another payment."}
     />}
-    {state === "PAID" && <PaymentCheckoutStatus title="Rent payment confirmed" text="Your rent invoice has been paid." tone="green">
-      {invoice?.publicUrl && <a className={checkoutButtonClass} href={invoice.publicUrl} target="_blank" rel="noreferrer">Open rent receipt</a>}
+    {state === "PAID" && <PaymentCheckoutStatus title="Payment confirmed" text="Your invoice has been paid." tone="green">
+      {invoice?.publicUrl && <a className={checkoutButtonClass} href={invoice.publicUrl} target="_blank" rel="noreferrer">Open receipt</a>}
     </PaymentCheckoutStatus>}
     {state === "PARTIAL" && <p role="status" className="rounded-xl bg-blue-50 p-4 text-sm leading-relaxed text-blue-950">
-      A partial rent payment was confirmed. You can pay the remaining balance below.
+      A partial payment was confirmed. You can pay the remaining balance below.
     </p>}
     {declined && <PaymentCheckoutStatus
       title="Proof couldn’t be verified"
-      text={invoice?.manualPaymentReviewNote || "Check the transfer details with your landlord before paying again."}
+      text={invoice?.manualPaymentReviewNote || (chequeOnFile
+        ? "Check the cheque with your landlord before submitting another payment."
+        : "Check the transfer details with your landlord before paying again.")}
       tone="amber"
     >
-      <button type="button" aria-expanded={showProof} onClick={() => setShowProof(open => !open)} className={checkoutProofToggleClass}>{showProof ? "Hide proof form" : "Submit corrected proof"}</button>
-      <button type="button" className={checkoutTextActionClass} onClick={() => setShowDeclinedOptions(true)}>Show payment options</button>
+      <button type="button" aria-expanded={proofMode === correctionMode} onClick={() => setProofMode(mode => mode === correctionMode ? null : correctionMode)} className={checkoutProofToggleClass}>{proofMode === correctionMode ? "Hide proof form" : "Submit corrected proof"}</button>
+      <button type="button" className={checkoutTextActionClass} onClick={() => { setProofMode(null); setShowDeclinedOptions(true) }}>Show payment options</button>
     </PaymentCheckoutStatus>}
     {state === "UTILITY" && <PaymentCheckoutStatus title="Utility bill" text="Open Utilities for the current payment link and biller status.">
       <a className={checkoutButtonClass} href="/tenant?tab=utilities">Open tenant Utilities</a>
@@ -295,12 +303,21 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
           </form>
         </details>
       </div>
-      <button type="button" aria-expanded={showProof} onClick={() => setShowProof(open => !open)} className={checkoutProofToggleClass}>{showProof ? "Hide proof form" : "Already transferred? Submit proof"}</button>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" aria-expanded={proofMode === "transfer"} onClick={() => setProofMode(mode => mode === "transfer" ? null : "transfer")} className={checkoutProofToggleClass}>
+          {proofMode === "transfer" ? "Hide transfer proof form" : "Already transferred? Submit proof"}
+        </button>
+        <button type="button" aria-expanded={proofMode === "cheque"} onClick={() => setProofMode(mode => mode === "cheque" ? null : "cheque")} className={checkoutProofToggleClass}>
+          {proofMode === "cheque" ? "Hide cheque form" : "Pay by cheque"}
+        </button>
+      </div>
     </div>}
 
-    {(canPay || declined) && showProof && <CheckoutProofForm
+    {(canPay || declined) && proofMode && <CheckoutProofForm
+      key={proofMode}
+      cheque={proofMode === "cheque"}
       onSubmit={submitProof}
-      getError={error => paymentMessage(error, "Unable to submit proof. Try again using the same transfer reference.")}
+      getError={error => paymentMessage(error, "Unable to submit proof. Check your payment details and try again.")}
       allowScreenshotOnly
       allowBankTransfer={bankAvailable}
       autoFocus
