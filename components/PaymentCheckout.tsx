@@ -1,6 +1,8 @@
 import Head from "next/head"
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 
+import { preparePaymentProofImage } from "../lib/paymentProofImage"
+
 import styles from "./PaymentCheckout.module.css"
 
 export const checkoutFieldClass = styles.field
@@ -160,7 +162,7 @@ export function CheckoutProofForm({
   const [proof, setProof] = useState<File | null>(null)
   const [method, setMethod] = useState<CheckoutPaymentProof["method"]>("UPI")
   const [claimedAmount, setClaimedAmount] = useState("")
-  const [busy, setBusy] = useState(false)
+  const [stage, setStage] = useState<"preparing" | "submitting" | null>(null)
   const [error, setError] = useState("")
   const proofInput = useRef<HTMLInputElement>(null)
   const submitting = useRef(false)
@@ -183,17 +185,23 @@ export function CheckoutProofForm({
       setError(allowScreenshotOnly ? "Enter a transfer reference or add a screenshot." : "Enter the UPI reference or UTR.")
       return
     }
-    if (proof && (proof.size > 2_000_000 || !["image/png", "image/jpeg"].includes(proof.type))) {
-      setError("Choose a PNG or JPEG image under 2 MB.")
-      return
-    }
     submitting.current = true
-    setBusy(true)
+    setStage(proof ? "preparing" : "submitting")
     try {
+      let upload = proof
+      if (proof) {
+        try {
+          upload = await preparePaymentProofImage(proof)
+        } catch {
+          setError("This image couldn’t be prepared. Try a JPEG or PNG photo or screenshot.")
+          return
+        }
+      }
+      setStage("submitting")
       await onSubmit({
         utr: cheque ? "" : paymentReference,
         chequeNumber: cheque ? paymentReference : undefined,
-        proof,
+        proof: upload,
         claimedAmount: amount,
         method: cheque ? "CHEQUE" : method,
       })
@@ -201,7 +209,7 @@ export function CheckoutProofForm({
       setError(getError(error))
     } finally {
       submitting.current = false
-      setBusy(false)
+      setStage(null)
     }
   }
 
@@ -227,8 +235,8 @@ export function CheckoutProofForm({
     </label>
     <label className={styles.proofLabel}>
       {cheque ? "Cheque photo" : <>Payment screenshot <span className="font-normal text-slate-600">(optional)</span></>}
-      <input type="file" required={cheque} accept="image/png,image/jpeg" onChange={event => setProof(event.target.files?.[0] ?? null)} className={styles.file} />
-      <span className={styles.helpText}>PNG or JPEG, up to 2 MB.</span>
+      <input type="file" required={cheque} accept="image/*,.heic,.heif" disabled={stage !== null} onChange={event => setProof(event.target.files?.[0] ?? null)} className={styles.file} />
+      <span className={styles.helpText}>Larger photos are resized automatically before upload.</span>
     </label>
     {cheque ? <label className={styles.proofLabel}>Amount written on the cheque in rupees
       <input className={checkoutFieldClass} value={claimedAmount} onChange={event => setClaimedAmount(event.target.value)}
@@ -240,6 +248,6 @@ export function CheckoutProofForm({
       </label>
     </details>}
     {error && <p role="alert" className={styles.error}>{error}</p>}
-    <button type="submit" disabled={busy} className={checkoutButtonClass}>{busy ? "Submitting…" : cheque ? "Submit cheque for review" : "Submit for bank review"}</button>
+    <button type="submit" disabled={stage !== null} className={checkoutButtonClass}>{stage === "preparing" ? "Preparing image…" : stage === "submitting" ? "Submitting…" : cheque ? "Submit cheque for review" : "Submit for bank review"}</button>
   </form>
 }

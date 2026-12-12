@@ -53,7 +53,7 @@ function pickSupportedVideoMimeType(): { mimeType: string; extension: string } {
   return { mimeType: "", extension: "webm" }
 }
 
-async function compressImageFile(
+export async function compressImageFile(
   file: File,
   targetBytes: number,
   onProgress?: (percent: number) => void
@@ -61,26 +61,33 @@ async function compressImageFile(
   onProgress?.(15)
   const bitmap = await createImageBitmap(file)
   try {
-    const { width, height } = computeScaledDimensions(bitmap.width, bitmap.height, 2560)
     const canvas = document.createElement("canvas")
-    canvas.width = width
-    canvas.height = height
     const ctx = canvas.getContext("2d")
     if (!ctx) throw new Error("Canvas 2D context is unavailable.")
-    ctx.drawImage(bitmap, 0, 0, width, height)
 
     const baseName = file.name.replace(/\.[^/.]+$/, "")
-    for (const quality of [0.85, 0.72, 0.58, 0.42]) {
-      onProgress?.(Math.round(30 + (1 - quality) * 60))
-      const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/jpeg", quality)
-      )
-      if (blob && blob.size <= targetBytes) {
-        onProgress?.(100)
-        return new File([blob], `${baseName}-compressed.jpg`, { type: "image/jpeg" })
+    const resolutions = [2560, 2048, 1600]
+    for (const [attempt, maxEdge] of resolutions.entries()) {
+      const { width, height } = computeScaledDimensions(bitmap.width, bitmap.height, maxEdge)
+      canvas.width = width
+      canvas.height = height
+      ctx.fillStyle = "#fff"
+      ctx.fillRect(0, 0, width, height)
+      ctx.drawImage(bitmap, 0, 0, width, height)
+
+      for (const quality of [0.85, 0.72, 0.58, 0.42]) {
+        onProgress?.(Math.round(30 + 20 * (attempt + 1 - quality)))
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, "image/jpeg", quality)
+        )
+        if (blob?.type === "image/jpeg" && blob.size > 0 && blob.size <= targetBytes) {
+          onProgress?.(100)
+          return new File([blob], `${baseName}-compressed.jpg`, { type: "image/jpeg" })
+        }
       }
+      if (Math.max(width, height) <= resolutions[resolutions.length - 1]) break
     }
-    throw new Error("Could not compress image under 50 MB.")
+    throw new Error("Could not compress the image to the upload limit.")
   } finally {
     bitmap.close()
   }
