@@ -48,7 +48,7 @@ export default function TenantOverview({ invoices, rentBalance, utilities, openR
 }) {
   const utilitiesDue = utilities.reduce((sum, bill) => sum + bill.share, 0)
   const stats: { label: string; value: string; detail: string; tab: TenantTab }[] = [
-    { label: "Rent balance", value: tenantMoney(rentBalance), detail: `${invoices.length} open ${invoices.length === 1 ? "invoice" : "invoices"}`, tab: "bills" },
+    { label: "Invoice balance", value: tenantMoney(rentBalance), detail: `${invoices.length} open ${invoices.length === 1 ? "invoice" : "invoices"}`, tab: "bills" },
     { label: "Utilities ready to pay", value: tenantMoney(utilitiesDue), detail: `${utilities.length} ${utilities.length === 1 ? "bill" : "bills"} · your share`, tab: "utilities" },
     { label: "Maintenance", value: String(openRequests), detail: openRequests === 1 ? "Active request" : "Active requests", tab: "maintenance" },
     { label: "Security deposit", value: securityDeposit === null ? "Not recorded" : tenantMoney(securityDeposit), detail: "View deposit ledger", tab: "lease" },
@@ -65,13 +65,13 @@ export default function TenantOverview({ invoices, rentBalance, utilities, openR
         ))}
       </div>
       <div className="grid items-start gap-5 xl:grid-cols-2">
-        <OverviewPanel title="Open rent invoices" action={<button type="button" className={overviewActionClass} onClick={() => navigate("bills")}>All invoices</button>}>
+        <OverviewPanel title="Open invoices" action={<button type="button" className={overviewActionClass} onClick={() => navigate("bills")}>All invoices</button>}>
           {invoices.length ? (
             <div className="space-y-3">
               {invoices.slice(0, 3).map((invoice) => <TenantInvoiceRow key={invoice.id} invoice={invoice} compact />)}
               {invoices.length > 3 && <p className="text-sm text-[#60708d]">{invoices.length - 3} more in Rent &amp; payments</p>}
             </div>
-          ) : <p className="rounded-xl bg-[#f4f7fb] p-4 text-sm text-[#60708d]">There are no open rent invoices.</p>}
+          ) : <p className="rounded-xl bg-[#f4f7fb] p-4 text-sm text-[#60708d]">There are no open invoices.</p>}
         </OverviewPanel>
         <OverviewPanel title="Utility bills" action={<button type="button" className={overviewActionClass} onClick={() => navigate("utilities")}>View utilities</button>}>
           {utilities.length ? (

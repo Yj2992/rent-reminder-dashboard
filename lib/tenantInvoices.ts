@@ -1,6 +1,7 @@
 export type TenantInvoice = {
   id: string
   invoice_number?: string
+  source_type?: string
   due_date?: string
   billing_month?: string
   created_at?: string

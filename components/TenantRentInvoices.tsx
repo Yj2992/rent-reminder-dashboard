@@ -33,7 +33,8 @@ export function TenantInvoiceRow({ invoice, compact = false }: { invoice: Tenant
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="break-words text-sm font-bold sm:text-base">{invoice.invoice_number || "Rent invoice"}</h3>
+            <h3 className="break-words text-sm font-bold sm:text-base">{invoice.invoice_number || "Invoice"}</h3>
+            {invoice.source_type === "MAINTENANCE_RESPONSIBILITY" && <span className="text-xs font-semibold text-[#526683]">Maintenance</span>}
             <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${pillTone[tone]}`}>{label}</span>
           </div>
           <p className="mt-1 text-xs text-[#60708d]">
@@ -135,7 +136,7 @@ export default function TenantRentInvoices({ invoices }: { invoices: TenantInvoi
           {group.invoices.map((invoice) => <TenantInvoiceRow key={invoice.id} invoice={invoice} />)}
         </section>
       ))}
-      {!groups.length && <p className="rounded-2xl border border-dashed border-[#ccd5e4] bg-white p-6 text-center text-sm text-[#60708d]">{invoices.length ? "No invoices match your filters." : "Your rent invoices will appear here when your property manager issues them."}</p>}
+      {!groups.length && <p className="rounded-2xl border border-dashed border-[#ccd5e4] bg-white p-6 text-center text-sm text-[#60708d]">{invoices.length ? "No invoices match your filters." : "Your invoices will appear here when your property manager issues them."}</p>}
     </div>
   )
 }

@@ -198,6 +198,8 @@ export default function TenantHome() {
 
   const [issue, setIssue] = useState({ title: "", description: "", category: "PLUMBING", priority: "MEDIUM" })
   const [photo, setPhoto] = useState<File | null>(null)
+  const maintenanceRequestId = useRef<string | null>(null)
+  const maintenanceFileInput = useRef<HTMLInputElement>(null)
   const [vault, setVault] = useState({ title: "", category: "OTHER" })
   const [vaultFile, setVaultFile] = useState<File | null>(null)
   const [message, setMessage] = useState("")
@@ -274,6 +276,7 @@ export default function TenantHome() {
   useEffect(() => {
     setIssue({ title: "", description: "", category: "PLUMBING", priority: "MEDIUM" })
     setPhoto(null)
+    maintenanceRequestId.current = null
     setAttachments({})
     setVault({ title: "", category: "OTHER" })
     setVaultFile(null)
@@ -358,21 +361,29 @@ export default function TenantHome() {
 
   async function report(e: FormEvent) {
     e.preventDefault()
-    if (!d) return
+    if (!d || busy) return
+    if (photo && (photo.size > 8 * 1024 * 1024 || !["image/jpeg", "image/png", "image/webp"].includes(photo.type))) {
+      setError("Choose a JPG, PNG, or WebP photo up to 8 MB.")
+      return
+    }
     setBusy(true)
     setError("")
     setMessage("")
     try {
       const access = await token()
+      if (!access) throw new Error("Please sign in again.")
+      maintenanceRequestId.current ||= crypto.randomUUID()
       let photoBase64: string | undefined
       if (photo) photoBase64 = await fileData(photo)
       await axios.post(
         `${api}${tenantRoutes.maintenance}`,
-        { rentId: d.rentId, ...issue, photoBase64, photoFileName: photo?.name, photoMimeType: photo?.type },
+        { rentId: d.rentId, ...issue, requestId: maintenanceRequestId.current, photoBase64, photoFileName: photo?.name, photoMimeType: photo?.type },
         { headers: { Authorization: `Bearer ${access}` } }
       )
       setIssue({ title: "", description: "", category: "PLUMBING", priority: "MEDIUM" })
       setPhoto(null)
+      if (maintenanceFileInput.current) maintenanceFileInput.current.value = ""
+      maintenanceRequestId.current = null
       setMessage("Maintenance request submitted. Your property manager can now review it.")
       await load()
     } catch (e) {
@@ -872,6 +883,7 @@ export default function TenantHome() {
                   <div>
                     <label className="block text-xs font-bold text-[#60708d]">Photo Attachment (Optional)</label>
                     <input
+                      ref={maintenanceFileInput}
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
                       className="input mt-1 file:mr-3 file:rounded-lg file:border-0 file:bg-[#dde7ff] file:px-3 file:py-1 file:text-xs file:font-semibold file:text-[#1a42a5]"

@@ -222,22 +222,25 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
   const paymentAmount = qr?.amountPaise ?? invoice?.amount
   const step = state === "PAID" ? 3 : state === "PARTIAL" ? 2 : state === "REVIEW" || declined ? 1 : 0
 
+  const maintenanceCharge = invoice?.invoiceNumber?.startsWith("MNT-") === true
+  const checkoutTitle = maintenanceCharge ? "Maintenance checkout" : "Rent checkout"
+  const checkoutPaymentLabel = maintenanceCharge ? "Maintenance payment" : "Rent payment"
   return <PaymentCheckout
-    title="Rent checkout"
-    label={state === "PAID" ? "Invoice total" : state === "PARTIAL" && paymentAmount === invoice?.amount ? "Remaining rent balance" : "Rent payment"}
+    title={checkoutTitle}
+    label={state === "PAID" ? "Invoice total" : state === "PARTIAL" && paymentAmount === invoice?.amount ? "Remaining balance" : checkoutPaymentLabel}
     amount={paymentAmount == null ? null : formatCheckoutRupees(paymentAmount / 100)}
     rows={invoice ? [
       ["Payee", invoice.companyName],
       ["Tenant", invoice.tenantName],
       ["Invoice", invoice.invoiceNumber],
       ["Due date", formatCheckoutDate(invoice.dueDate) || invoice.dueDate],
-      ["Rent balance", qr && qr.amountPaise < invoice.amount ? formatCheckoutRupees(invoice.amount / 100) : null],
+      ["Outstanding balance", qr && qr.amountPaise < invoice.amount ? formatCheckoutRupees(invoice.amount / 100) : null],
       ["Payment reference", qr?.reference],
     ] : undefined}
     steps={[
       proofMode === "cheque" || (chequeOnFile && !canPay) ? "Cheque" :
         showBankFallback || ["NEFT_RTGS", "BANK_TRANSFER"].includes(invoice?.manualPaymentMethod || "") ? "Bank transfer" : "UPI transfer",
-      "Proof review", "Funds received", "Rent paid",
+      "Proof review", "Funds received", maintenanceCharge ? "Charge paid" : "Rent paid",
     ]}
     step={step}
     needsAttention={declined || state === "UNAVAILABLE"}
@@ -245,7 +248,7 @@ function RentCheckout({ token, orderId, ready }: { token: string; orderId: strin
     refreshing={refreshing}
     onRefresh={token && (loadError || (!canPay && !!state) || (canPay && !visibleQr)) ? () => reload.current?.() : undefined}
   >
-    {!invoice && <PaymentCheckoutLoading title="Rent checkout" loadError={loadError} />}
+    {!invoice && <PaymentCheckoutLoading title={checkoutTitle} loadError={loadError} />}
 
     {state === "REVIEW" && <PaymentCheckoutStatus
       title={chequeOnFile ? "Cheque awaiting clearance" : "Proof received"}
