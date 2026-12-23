@@ -79,6 +79,9 @@ type Dashboard = {
   tenantEmail: string
   propertyName?: string
   invoices: TenantInvoice[]
+  contractualRentPaise?: number | null
+  contractualRentPeriod?: string | null
+  contractualRentBillable?: boolean | null
   maintenance: any[]
   leases: any[]
   documents: any[]
@@ -764,7 +767,18 @@ export default function TenantHome() {
             />
           )}
 
-          {tab === "bills" && <TenantRentInvoices invoices={d.invoices} />}
+          {tab === "bills" && (
+            <div className="space-y-3">
+              {d.contractualRentPaise != null && (
+                <p className="text-sm text-slate-600">
+                  {d.contractualRentBillable === false
+                    ? `No contractual installment due for ${d.contractualRentPeriod}`
+                    : `Contractual rent for ${d.contractualRentPeriod} · ${money(d.contractualRentPaise)}`}
+                </p>
+              )}
+              <TenantRentInvoices invoices={d.invoices} />
+            </div>
+          )}
 
           {tab === "utilities" && (
             <UtilityHub key={d.rentId} accounts={d.utilityAccounts || []} bills={d.utilityBills || []}

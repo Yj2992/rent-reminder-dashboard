@@ -9,4 +9,10 @@ services:
       - key: NODE_VERSION
         value: 20
       - key: NEXT_PUBLIC_BACKEND_BASE_URL
-        value: https://ktor-sendgrid-backend.onrender.com
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: NEXT_PUBLIC_SUPABASE_ANON_KEY
+        sync: false
+      - key: NEXT_PUBLIC_TENANT_BASE_URL
+        sync: false
